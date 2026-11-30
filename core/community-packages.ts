@@ -187,7 +187,7 @@ export async function installedCommunityPackages(runtime: Runtime, reviews: read
   });
   const ids = new Set(entries.map(entry => entry.id));
   const parents = [...ancestors].filter(([id]) => !ids.has(id)).map(([, entry]) => entry);
-  const manager = new PluginPackages(runtime, [...entries, ...parents], officialRegistry.installedBuilds ?? [], [], {available, verify});
+  const manager = new PluginPackages(runtime, [...entries, ...parents], officialRegistry.installedBuilds ?? [], [], {available, verify, managedIds:ids});
   function requireOwner(id: string) {
     if (!ids.has(id)) throw Object.assign(Error("未找到这个已安装的独立社区发行包。随包子插件请从所属插件卸载。"), {status:409});
   }

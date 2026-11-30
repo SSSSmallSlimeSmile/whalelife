@@ -222,10 +222,20 @@ function subDirectory(path: string) {
 }
 type RetainedPaths = { data: string[]; children: string[] };
 async function inspectTree(root: string, spec: OfficialPackageSpec, inventory: Inventory, fresh = false,
-  retained?: RetainedPaths, partial?: Set<string>, independent?: string[]): Promise<OfficialFileState> {
+  retained?: RetainedPaths, partial?: Set<string>, independent?: string[], listDifferences = false): Promise<OfficialFileState> {
   const base = await directoryAt(root, spec.directory);
   if (!base) return { state: "absent" };
   const seen = new Set<string>();
+  const differences: string[] = [];
+  let differenceCount = 0;
+  function difference(reason: string, path: string) {
+    if (!listDifferences) throw Error(`${reason}：${path}`);
+    differenceCount++;
+    if (differences.length < 12) {
+      const display = path.length > 240 ? path.slice(0, 90) + "…" + path.slice(-140) : path;
+      differences.push(`${reason}：${display}`);
+    }
+  }
   async function visit(parent: string) {
     for (const item of await readdir(join(base!, parent), { withFileTypes: true })) {
       const path = parent ? parent + "/" + item.name : item.name;
@@ -247,25 +257,35 @@ async function inspectTree(root: string, spec: OfficialPackageSpec, inventory: I
           continue;
         }
         const containsPreserved = spec.preserve?.some(value => value.toLowerCase().startsWith(path.toLowerCase() + "/"));
-        if (!inventory.directories.has(path) && !subDirectory(path) && !containsPreserved) throw Error(`无法确认目录归属：${path}`);
+        if (!inventory.directories.has(path) && !subDirectory(path) && !containsPreserved) {
+          difference("无法确认目录归属", path);
+          continue; // Show the directory itself; its unowned contents can include private user files.
+        }
         await visit(path);
       } else {
-        if (!item.isFile() || !inventory.byPath.has(path)) throw Error(`无法确认文件归属：${path}`);
-        seen.add(path);
+        if (!item.isFile() || !inventory.byPath.has(path)) difference("无法确认文件归属", path);
+        else seen.add(path);
       }
     }
   }
   await visit("");
-  if (!seen.size) return { state: "absent" };
+  if (!seen.size && !differenceCount) return { state: "absent" };
   const files = partial ? inventory.files.filter(file => seen.has(file.path)) : inventory.files;
   for (const file of files) {
-    if (!seen.has(file.path)) throw Error(`缺少发行文件：${file.path}`);
-    partial?.add(file.path);
+    if (!seen.has(file.path)) difference("缺少发行文件", file.path);
+    else partial?.add(file.path);
   }
   for (let i = 0; i < files.length; i += 16) {
     await Promise.all(files.slice(i, i + 16).map(async file => {
-      if (await digestFile(join(base, file.path), file.size, fresh) !== file.sha256) throw Error(`文件与已审核发行包不一致：${file.path}`);
+      if (seen.has(file.path) && await digestFile(join(base, file.path), file.size, fresh) !== file.sha256)
+        difference("文件与已审核发行包不一致", file.path);
     }));
+  }
+  if (differenceCount) {
+    const remaining = differenceCount - differences.length;
+    const lines = [`安装目录与发行包有 ${differenceCount} 处差异，已保留本地文件。`, ...differences];
+    if (remaining) lines.push(`另有 ${remaining} 处未显示。`);
+    return {state:"blocked", reason:lines.join("\n")};
   }
   return { state: "installed" };
 }
@@ -288,7 +308,7 @@ export async function inspectOfficialFiles(root: string, spec: OfficialPackageSp
         ownership = {bundledPluginIds:inventory.files.filter(f => /^(?:sub\/[^/]+\/)+plugin\.yaml$/.test(f.path))
           .map(f => id + "/" + f.path.split("/").filter((_, i) => i % 2 === 1).join("/")), independentPluginIds:[]};
       }
-      return {...await inspectTree(root, spec, inventory, false, undefined, undefined, ownership.independentPluginIds), ...ownership};
+      return {...await inspectTree(root, spec, inventory, false, undefined, undefined, ownership.independentPluginIds, communityRemoval), ...ownership};
     }
     catch (error) { return { state: "blocked", reason: errorText(error), ...ownership }; }
   });

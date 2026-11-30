@@ -62,6 +62,40 @@ test("a changed, missing or unidentified program file blocks all deletions", asy
   assert.deepEqual(await readFile(join(base, "index.ts")), program[1][1]);
 });
 
+test("community removal previews list modified and extra programs across the parent and its bundled child", async () => {
+  const child = "sub/brush/", changed = ["lib/prefs.ts", child + "index.ts", child + "plugin.yaml"];
+  const extra = ["lib/custom.ts", child + "lib/import.ts"];
+  const { root, spec, base, save } = await fixture([...program, ...[...changed, child + "lib/common.ts"]
+    .map((path): [string, Buffer] => [path, Buffer.from("packaged")])]);
+  await installOfficialFiles(root, spec);
+  for (const path of [...extra, ...changed, child + "data/user-image.png"]) await save(path, "user contents");
+
+  const preview = await inspectOfficialFiles(root, spec, true);
+  assert.equal(preview.state, "blocked");
+  assert.deepEqual(preview.bundledPluginIds, ["example/brush"]);
+  assert.match(preview.reason!, /5 处差异/);
+  for (const path of changed) assert.ok(preview.reason!.includes("文件与已审核发行包不一致：" + path));
+  for (const path of extra) assert.ok(preview.reason!.includes("无法确认文件归属：" + path));
+  assert.ok(!preview.reason!.includes(root));
+  assert.doesNotMatch(preview.reason!, /user-image|user contents/);
+  assert.doesNotMatch((await inspectOfficialFiles(root, spec)).reason!, /处差异/);
+  await assert.rejects(uninstallOfficialFiles(root, spec), /无法确认文件归属/);
+  for (const path of [...changed, ...extra]) assert.equal(await readFile(join(base, path), "utf8"), "user contents");
+});
+
+test("community removal caps its difference list and skips the contents of unowned directories", async () => {
+  const { root, spec, base, save } = await fixture();
+  await installOfficialFiles(root, spec);
+  await rm(join(base, "index.ts"));
+  await save("unowned/user-private.txt", "private contents");
+  for (let i = 0; i < 13; i++) await save(`extra-${i}.txt`, "extra");
+  const preview = await inspectOfficialFiles(root, spec, true);
+  assert.equal(preview.state, "blocked");
+  assert.match(preview.reason!, /15 处差异/);
+  assert.match(preview.reason!, /另有 3 处未显示/);
+  assert.doesNotMatch(preview.reason!, /user-private|private contents/);
+});
+
 test("bundled bridge code can be removed while its data, configuration and sibling plugins survive", async () => {
   const files: [string, Buffer][] = [...program, ["sub/gallery/index.ts", Buffer.from("bridge")],
     ["sub/gallery/plugin.yaml", Buffer.from("id: gallery")]];

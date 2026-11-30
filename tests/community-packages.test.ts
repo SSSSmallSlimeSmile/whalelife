@@ -246,6 +246,42 @@ test("management can preview and remove delisted packages offline, with separate
   assert.deepEqual(f.downloads,downloads);
 });
 
+test("an extra child without its own management entry is identified and retained on parent removal", async t => {
+  const f = await fixture(t), parent = f.plugin("paint-pack");
+  const child = f.plugin("paint-pack/brush", "1.0.0", {deps:{"paint-pack":"1.0.0"}, manifest:{name:"画笔"}});
+  const store = f.manager([parent.entry, child.entry]);
+  await store.apply(await row(store, child.entry.id));
+  const receiptFile = join(f.root, "config/community-installs.json");
+  const receipts = JSON.parse(await readFile(receiptFile, "utf8"));
+  const managed = await installedCommunityPackages(f.runtime, []);
+  assert.ok(managed.plugins.some(p => p.id === child.entry.id));
+  assert.equal((await managed.preview(child.entry.id)).action, "uninstall");
+  assert.match((await managed.preview(parent.entry.id)).reason, /请先卸载依赖它的插件/);
+
+  // The same on-disk child can also come from a separate attachment outside the store.
+  receipts.installs = receipts.installs.filter((r: {id: string}) => r.id !== child.entry.id);
+  await writeFile(receiptFile, JSON.stringify(receipts));
+  const extra = await installedCommunityPackages(f.runtime, []);
+  assert.deepEqual(extra.plugins.map(p => p.id), [parent.entry.id]);
+  const plan = await extra.preview(parent.entry.id);
+  assert.equal(plan.action, null);
+  assert.equal(plan.planKey, "");
+  assert.match(plan.reason, /没有独立卸载入口：画笔（paint-pack\/brush）/);
+  assert.match(plan.reason, /归属，已保留/);
+  assert.doesNotMatch(plan.reason, /请先卸载/);
+  await assert.rejects(extra.apply(parent.entry.id, "0".repeat(64)), /没有独立卸载入口/);
+  assert.equal(await readFile(join(f.root, "plugins/paint-pack/index.ts"), "utf8"), program);
+  assert.equal(await readFile(join(f.root, "plugins/paint-pack/sub/brush/index.ts"), "utf8"), program);
+
+  const pen = f.plugin("paint-pack/pen", "1.0.0", {deps:{"paint-pack":"1.0.0"}});
+  const withPen = f.manager([parent.entry, pen.entry]);
+  await withPen.apply(await row(withPen, pen.entry.id));
+  const mixed = await installedCommunityPackages(f.runtime, []);
+  const reason = (await mixed.preview(parent.entry.id)).reason;
+  assert.match(reason, /没有独立卸载入口：画笔（paint-pack\/brush）/);
+  assert.match(reason, /请先卸载依赖它的插件：paint-pack\/pen。/);
+});
+
 test("cold install uses reviewed bytes only on confirmation, keeps old data, and serializes double clicks", async t => {
   const f = await fixture(t), top = f.plugin("notes"), manual = {...f.plugin("manual").entry, verifiedReleases:undefined};
   const manager = f.manager([top.entry, manual]);
