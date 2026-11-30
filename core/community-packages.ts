@@ -19,7 +19,7 @@ export type ReviewedCommunityRelease = Pick<PackageRelease,
     assetUrl: string; sizeBytes: number; parentCompatibility?: "minimum";
   };
 export type ReviewedCommunityEntry = {
-  id: string; name: string; repository: string; installation: string; description: string;
+  id: string; name: string; repository: string; installation: string; description: string; version?: string;
   dependencies: string[]; verifiedReleases?: ReviewedCommunityRelease[];
 };
 const directory = (id: string) => "plugins/" + id.split("/").join("/sub/");
@@ -27,7 +27,7 @@ const officialRegistry = JSON.parse(readFileSync(new URL("../market/official-rel
 const official: PackageEntry[] = officialRegistry.plugins;
 const catalog = JSON.parse(readFileSync(new URL("../market/catalog.json", import.meta.url), "utf8"));
 const cards: ReviewedCommunityEntry[] = catalog.official;
-const shippedCommunity = reviewedCommunityEntries(catalog, error => console.warn(error.message));
+const shippedCommunity = reviewedCommunityEntries(catalog, error => console.warn(error.message), true);
 const officialId = (entry: PackageEntry) => entry.parentId ? entry.parentId + "/" + entry.id : entry.id;
 const officialAliases = new Map(official.map(e => [e.id, officialId(e)]));
 
@@ -187,7 +187,7 @@ export async function installedCommunityPackages(runtime: Runtime, reviews: read
   });
   const ids = new Set(entries.map(entry => entry.id));
   const parents = [...ancestors].filter(([id]) => !ids.has(id)).map(([, entry]) => entry);
-  const manager = new PluginPackages(runtime, [...entries, ...parents], officialRegistry.installedBuilds ?? [], [], {available, verify, managedIds:ids});
+  const manager = new PluginPackages(runtime, [...entries, ...parents], officialRegistry.installedBuilds ?? [], [], {available, verify, managedIds:ids}, reviews);
   function requireOwner(id: string) {
     if (!ids.has(id)) throw Object.assign(Error("未找到这个已安装的独立社区发行包。随包子插件请从所属插件卸载。"), {status:409});
   }
@@ -197,6 +197,7 @@ export async function installedCommunityPackages(runtime: Runtime, reviews: read
       requireOwner(id);
       const plan = await manager.uninstallPlan(id);
       return {id, name:plan.name, installedVersion:plan.installedVersion, bundledPlugins:plan.bundledPlugins,
+        ...(plan.removalBackup && {removalBackup:plan.removalBackup}),
         action:plan.action === "uninstall" ? plan.action : null, reason:plan.reason,
         planKey:plan.action === "uninstall" ? plan.planKey : ""};
     },

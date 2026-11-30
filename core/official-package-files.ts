@@ -153,6 +153,13 @@ export async function verifiedPackageManifests(root: string, spec: OfficialPacka
   return { paths: inventory.byPath, manifests };
 }
 
+/** Match the root manifest against a local verified inventory without assuming ownership of other files. */
+export async function matchesReleaseManifest(root: string, spec: OfficialPackageSpec) {
+  const {inventory} = await releaseAt(root, spec), manifest = inventory.byPath.get("plugin.yaml");
+  const base = await directoryAt(root, spec.directory);
+  return Boolean(base && manifest && await digestFile(join(base, "plugin.yaml"), manifest.size, true) === manifest.sha256);
+}
+
 async function fileStamp(path: string) {
   const info = await lstat(path, { bigint: true });
   if (!info.isFile()) throw Error(`不是普通文件或使用了链接：${path}`);
@@ -297,6 +304,13 @@ async function serialized<T>(root: string, work: () => Promise<T>) {
   try { await previous; return await work(); }
   finally { release(); if (held.get(key) === gate) held.delete(key); }
 }
+/** Coordinate a backup-based removal with installs, package replacements and their recovery. */
+export function withRemovalTransaction<T>(root: string, directory: string, work: () => Promise<T>) {
+  return serialized(root, async () => {
+    await checkPendingReplacement(root, directory);
+    return work();
+  });
+}
 export async function inspectOfficialFiles(root: string, spec: OfficialPackageSpec, communityRemoval = false): Promise<OfficialFileState> {
   return serialized(root, async () => {
     let ownership: Pick<OfficialFileState, "bundledPluginIds" | "independentPluginIds"> = {};
@@ -426,7 +440,15 @@ export async function recoverPendingPluginReplacements(root: string) {
 
 // A process can exit between the two renames. Even when no manifest is at the live path, a
 // pending backup belongs to an installed plugin. Never allow a later install to take its place.
+export const pendingPluginRemovals = ".artifacts/plugin-uninstall-pending";
 async function checkPendingReplacement(root: string, directory: string, allowLiveRead = false) {
+  const pending = await directoryAt(root, pendingPluginRemovals);
+  if (pending) for (const name of await readdir(pending)) {
+    if (!name.endsWith(".json")) continue;
+    const other = name.slice(0, -5).replaceAll(".", "/");
+    if (other === directory || other.startsWith(directory + "/") || directory.startsWith(other + "/"))
+      throw Error("上次插件卸载仍需恢复，请重新启动 WhaleLife 并查看恢复记录。");
+  }
   const cache = await directoryAt(root, ".artifacts/official-packages");
   if (!cache) return;
   const key = replacementName(directory);

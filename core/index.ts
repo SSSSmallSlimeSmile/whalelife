@@ -15,6 +15,7 @@ import { RegisteredToolOrder } from "./tool-order.ts";
 import { approval } from "./permission.ts";
 import { Runtime } from "./runtime.ts";
 import { recoverPendingPluginReplacements } from "./official-package-files.ts";
+import { recoverPluginRemovals } from "./plugin-removal-files.ts";
 import { recoverUpdateDependencies } from "./package-update-journal.ts";
 import { Sessions } from "./session.ts";
 import { Channels } from "./channels.ts";
@@ -125,6 +126,17 @@ async function initialize(
         if (/^plugins\/[a-z][a-z0-9-]*(?:\/sub\/[a-z][a-z0-9-]*)*$/.test(result.directory))
           runtime.packageRecoveryBlocks.set(result.directory.slice(8).replaceAll("/sub/", "/"), result.message);
       } else logger.info("已处理上次中断的插件更新", result);
+    }
+    const removals = await recoverPluginRemovals(root).catch(error => {
+      logger.warn("无法检查插件卸载备份", {error});
+      return [];
+    });
+    for (const result of removals) {
+      if (result.status === "pending") {
+        logger.warn("插件卸载备份需要检查", result);
+        if (/^plugins\/[a-z][a-z0-9-]*(?:\/sub\/[a-z][a-z0-9-]*)*$/.test(result.directory))
+          runtime.packageRecoveryBlocks.set(result.directory.slice(8).replaceAll("/sub/", "/"), result.message);
+      } else logger.info("已处理上次中断的插件卸载", result);
     }
     await recoverUpdateDependencies(runtime);
   }

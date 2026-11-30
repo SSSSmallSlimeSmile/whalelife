@@ -50,7 +50,7 @@ export async function startWeb(config: any, services: any, runtime: any) {
   const webInboxes = new Map<string, TurnInput>();
   const reviewedPackages = async () => {
     try {
-      lastCommunityReviews = await readPublishedCommunityReviews(lifetime.signal);
+      lastCommunityReviews = await readPublishedCommunityReviews(lifetime.signal, fetch, undefined, true);
       return lastCommunityReviews;
     }
     catch {
@@ -228,14 +228,16 @@ export async function startWeb(config: any, services: any, runtime: any) {
         const { plugins } = await installedCommunityPackages(runtime, lastCommunityReviews);
         return send(200, { plugins });
       }
-      if (req.method === "POST" && (pathname === "/api/community-plugins/uninstall/preview" ||
+      if (req.method === "POST" && (pathname === "/api/official-plugins/uninstall/preview" || pathname === "/api/community-plugins/uninstall/preview" ||
           pathname === "/api/community-plugins/uninstall/apply")) {
         if (req.headers["content-type"]?.split(";")[0].trim().toLowerCase() !== "application/json")
           return send(415, {error:"请使用 JSON 提交操作。"});
         const input = await body(req, 4096), apply = pathname.endsWith("/apply");
         if (!input || !validPluginId(input.id) || Object.keys(input).some(key => key !== "id" && !(apply && key === "planKey")) ||
             (apply && (typeof input.planKey !== "string" || !/^[a-f0-9]{64}$/.test(input.planKey))))
-          return send(400, {error:"请先查看此社区插件的卸载计划，再确认卸载。"});
+          return send(400, {error:"请先查看插件的卸载计划，再确认卸载。"});
+        if (pathname === "/api/official-plugins/uninstall/preview")
+          return send(200, await OfficialPlugins.forRemoval(runtime, lastCommunityReviews).uninstallPlan(input.id));
         const packages = await installedCommunityPackages(runtime, lastCommunityReviews);
         if (!apply) return send(200, await packages.preview(input.id));
         try { return send(200, await packages.apply(input.id, input.planKey)); }
@@ -320,7 +322,8 @@ export async function startWeb(config: any, services: any, runtime: any) {
         const input = await body(req, 4096);
         if (input?.action !== "install" && input?.action !== "uninstall")
           return send(409, {error:"请选择安装或卸载。更新请从商店手动检查并确认。"});
-        try { return send(200, await official.apply(input)); }
+        const packages = input.action === "uninstall" ? OfficialPlugins.forRemoval(runtime, lastCommunityReviews) : official;
+        try { return send(200, await packages.apply(input)); }
         finally { lastOfficial = undefined; }
       }
       const memoryUrl = new URL(req.url!, origin);

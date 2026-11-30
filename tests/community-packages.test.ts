@@ -224,7 +224,7 @@ test("management can preview and remove delisted packages offline, with separate
   assert.equal((await remove(pen.entry.id,child.planKey)).status,409);
   await writeFile(archive, Buffer.from("damaged cache"));
   const unverifiable = await preview(studio.entry.id);
-  assert.equal(unverifiable.action,null);
+  assert.equal(unverifiable.action,null); // Neither this delisted legacy receipt nor its damaged archive proves the repository.
   assert.equal(unverifiable.planKey,"");
   assert.ok(unverifiable.reason);
   await writeFile(archive,studio.packed);
@@ -246,7 +246,7 @@ test("management can preview and remove delisted packages offline, with separate
   assert.deepEqual(f.downloads,downloads);
 });
 
-test("an extra child without its own management entry is identified and retained on parent removal", async t => {
+test("extra children leave with a verified program backup; independently managed children still block parent removal", async t => {
   const f = await fixture(t), parent = f.plugin("paint-pack");
   const child = f.plugin("paint-pack/brush", "1.0.0", {deps:{"paint-pack":"1.0.0"}, manifest:{name:"画笔"}});
   const store = f.manager([parent.entry, child.entry]);
@@ -264,12 +264,9 @@ test("an extra child without its own management entry is identified and retained
   const extra = await installedCommunityPackages(f.runtime, []);
   assert.deepEqual(extra.plugins.map(p => p.id), [parent.entry.id]);
   const plan = await extra.preview(parent.entry.id);
-  assert.equal(plan.action, null);
-  assert.equal(plan.planKey, "");
-  assert.match(plan.reason, /没有独立卸载入口：画笔（paint-pack\/brush）/);
-  assert.match(plan.reason, /归属，已保留/);
-  assert.doesNotMatch(plan.reason, /请先卸载/);
-  await assert.rejects(extra.apply(parent.entry.id, "0".repeat(64)), /没有独立卸载入口/);
+  assert.equal(plan.action, "uninstall", plan.reason);
+  assert.deepEqual(plan.removalBackup?.extraPlugins,[{id:child.entry.id,name:"画笔"}]);
+  await assert.rejects(extra.apply(parent.entry.id, "0".repeat(64)), /状态已变化/);
   assert.equal(await readFile(join(f.root, "plugins/paint-pack/index.ts"), "utf8"), program);
   assert.equal(await readFile(join(f.root, "plugins/paint-pack/sub/brush/index.ts"), "utf8"), program);
 
@@ -278,8 +275,108 @@ test("an extra child without its own management entry is identified and retained
   await withPen.apply(await row(withPen, pen.entry.id));
   const mixed = await installedCommunityPackages(f.runtime, []);
   const reason = (await mixed.preview(parent.entry.id)).reason;
-  assert.match(reason, /没有独立卸载入口：画笔（paint-pack\/brush）/);
   assert.match(reason, /请先卸载依赖它的插件：paint-pack\/pen。/);
+  await assert.rejects(mixed.apply(parent.entry.id,plan.planKey), /paint-pack\/pen/);
+  await mixed.apply(pen.entry.id,(await mixed.preview(pen.entry.id)).planKey);
+  const confirmed = await installedCommunityPackages(f.runtime,[]);
+  const result = await confirmed.apply(parent.entry.id,(await confirmed.preview(parent.entry.id)).planKey);
+  assert.ok(result.backupPath);
+  assert.equal(await readFile(join(f.root,result.backupPath,"program/sub/brush/index.ts"),"utf8"),program);
+  assert.equal(f.runtime.records.has(child.entry.id),false);
+  assert.equal(f.runtime.records.has(parent.entry.id),false);
+});
+
+test("manual installs from the listed repository can back up edits offline even without a release archive", async t => {
+  for (const mode of ["missing-cache","instructions","retired-version"]) {
+    const f = await fixture(t), id = "local-notes", version = "1.0.0", repository = "https://github.com/testing/local-notes";
+    const pkg = f.plugin(id,version,{manifest:{repository}});
+    const entry = mode === "retired-version" ? f.plugin(id,"2.0.0").entry :
+      {...pkg.entry,version,...(mode === "instructions" && {verifiedReleases:undefined})};
+    const dir = join(f.root,"plugins",id);
+    await mkdir(join(dir,"data"),{recursive:true});
+    for (const file of pkg.files) await writeFile(join(dir,file.path),file.bytes);
+    await writeFile(join(dir,"local-file.txt"),"custom");
+    await writeFile(join(dir,"data/note.txt"),"note");
+    await f.runtime.loadPath(id);
+    const manager = await installedCommunityPackages(f.runtime,[entry]);
+    const before = await manager.preview(id);
+    assert.equal(before.action,"uninstall",before.reason);
+    assert.equal(before.removalBackup?.fileCount,3);
+    await writeFile(join(dir,"local-file.txt"),"latest");
+    await assert.rejects(manager.apply(id,before.planKey),/状态已变化/);
+    const plan = await manager.preview(id);
+    const result = await manager.apply(id,plan.planKey);
+    assert.ok(result.backupPath);
+    assert.equal(await readFile(join(f.root,result.backupPath,"program/local-file.txt"),"utf8"),"latest");
+    assert.equal(await readFile(join(dir,"data/note.txt"),"utf8"),"note");
+    assert.deepEqual(f.downloads,[]);
+  }
+});
+
+test("a matching marketplace ID alone cannot authorize removal of an unrelated manual installation", async t => {
+  const f = await fixture(t), entry = f.plugin("local-notes").entry;
+  const dir = join(f.root,"plugins/local-notes");
+  await mkdir(dir);
+  await writeFile(join(dir,"index.ts"),program);
+  for (const repository of [undefined,"https://github.com/elsewhere/local-notes"]) {
+    await writeFile(join(dir,"plugin.yaml"),JSON.stringify({id:entry.id,name:"private plugin",version:"1.0.0",description:"custom",repository}));
+    if (f.runtime.records.has(entry.id)) await f.runtime.stop(entry.id);
+    await f.runtime.loadPath(entry.id);
+    const manager = await installedCommunityPackages(f.runtime,[entry]);
+    const plan = await manager.preview(entry.id);
+    assert.equal(plan.action,null);
+    assert.equal(plan.planKey,"");
+    await assert.rejects(manager.apply(entry.id,"0".repeat(64)));
+    assert.equal(await readFile(join(dir,"index.ts"),"utf8"),program);
+  }
+});
+
+test("editing a parent does not trap an independently installed child; data-only historical receipts do not block the parent", async t => {
+  const f = await fixture(t), parent = f.plugin("custom-paint"), child = f.plugin("custom-paint/pen","1.0.0",{deps:{"custom-paint":"1.0.0"}});
+  const entries = [parent.entry,child.entry], store = f.manager(entries);
+  await store.apply(await row(store,child.entry.id));
+  const local = () => installedCommunityPackages(f.runtime,entries);
+  const childDir = join(f.root,"plugins/custom-paint/sub/pen");
+  const receiptFile = join(f.root,"config/community-installs.json");
+  const original = JSON.parse(await readFile(receiptFile,"utf8"));
+  await writeFile(join(f.root,"plugins/custom-paint/index.ts"),program + " // customized");
+  await mkdir(join(childDir,"data"));
+  await writeFile(join(childDir,"data/note"),"survives both removals");
+  const manager = await local();
+  assert.match((await manager.preview(parent.entry.id)).reason,/请先卸载.*pen/);
+  const independent = await manager.preview(child.entry.id);
+  assert.equal(independent.action,"uninstall",independent.reason);
+  await manager.apply(child.entry.id,independent.planKey);
+  // v0.1.8 could leave a receipt after all the child's program files were already removed.
+  await writeFile(receiptFile,JSON.stringify(original));
+  await writeFile(join(childDir,"remaining.ts"),program);
+  assert.match((await (await local()).preview(parent.entry.id)).reason,/请先卸载.*pen/);
+  await unlink(join(childDir,"remaining.ts"));
+  const clean = await local(), allowed = await clean.preview(parent.entry.id);
+  assert.equal(allowed.action,"uninstall",allowed.reason);
+  assert.ok(allowed.removalBackup);
+  await clean.apply(parent.entry.id,allowed.planKey);
+  assert.deepEqual(JSON.parse(await readFile(receiptFile,"utf8")).installs,[]);
+  assert.equal(await readFile(join(childDir,"data/note"),"utf8"),"survives both removals");
+});
+
+test("a disk-only extra with a listed ID but no receipt or runtime entry has a backup path through its parent", async t => {
+  const f = await fixture(t), parent = f.plugin("canvas-host","1.0.0",{manifest:{sub:[]}}), child = f.plugin("canvas-host/extra","1.0.0",
+    {deps:{"canvas-host":"1.0.0"},manifest:{name:"额外附件",repository:"https://github.com/testing/canvas-host-extra"}});
+  const store = f.manager([parent.entry]);
+  await store.apply(await row(store,parent.entry.id));
+  const childDir = join(f.root,"plugins/canvas-host/sub/extra");
+  await mkdir(childDir,{recursive:true});
+  for (const file of child.files) await writeFile(join(childDir,file.path),file.bytes);
+  assert.equal(f.runtime.records.has(child.entry.id),false);
+  const manager = await installedCommunityPackages(f.runtime,[parent.entry,child.entry]);
+  assert.deepEqual(manager.plugins.map(x => x.id),[parent.entry.id]);
+  const plan = await manager.preview(parent.entry.id);
+  assert.equal(plan.action,"uninstall",plan.reason);
+  assert.deepEqual(plan.removalBackup?.extraPlugins,[{id:child.entry.id,name:"额外附件"}]);
+  const result = await manager.apply(parent.entry.id,plan.planKey);
+  assert.ok(result.backupPath);
+  assert.equal(await readFile(join(f.root,result.backupPath,"program/sub/extra/index.ts"),"utf8"),program);
 });
 
 test("cold install uses reviewed bytes only on confirmation, keeps old data, and serializes double clicks", async t => {
@@ -480,11 +577,12 @@ test("community removal rechecks bundled dependencies, unknown files and receipt
   const orphan = join(dir,"sub","old");
   await mkdir(orphan,{recursive:true});
   await writeFile(join(orphan,"custom.ts"),"user script");
-  await assert.rejects((await local()).apply(id,plan.planKey), /sub\/old\/custom\.ts/);
+  await assert.rejects((await local()).apply(id,plan.planKey), /状态已变化/);
+  assert.ok((await (await local()).preview(id)).removalBackup);
   assert.equal(await readFile(join(orphan,"custom.ts"),"utf8"),"user script");
   await unlink(join(orphan,"custom.ts"));
   await writeFile(join(orphan,"plugin.yaml"),"id: old");
-  assert.match((await (await local()).preview(id)).reason,/ink\/old/);
+  assert.deepEqual((await (await local()).preview(id)).removalBackup?.extraPlugins,[{id:"ink/old",name:"ink/old"}]);
   await unlink(join(orphan,"plugin.yaml"));
   await mkdir(join(orphan,"data"));
   await writeFile(join(orphan,"data","art"), "keep");

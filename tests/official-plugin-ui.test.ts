@@ -30,6 +30,11 @@ function controller(t: TestContext, row: Record<string, unknown> & { id: string 
   const posts: unknown[] = [], dialogs: Dialog[] = [];
   t.mock.method(globalThis, "fetch", async (path: string, init: RequestInit) => {
     if (path === "/api/official-plugins" && !init.method) return Response.json({ plugins: [row] });
+    if (path === "/api/official-plugins/uninstall/preview") {
+      assert.equal(init.method, "POST");
+      assert.deepEqual(JSON.parse(String(init.body)), {id: row.id});
+      return Response.json(row);
+    }
     assert.equal(path, "/api/official-plugins/apply");
     assert.equal(init.method, "POST");
     posts.push(JSON.parse(String(init.body)));
@@ -193,7 +198,7 @@ test("uninstall requires confirmation and a failed operation reports the step an
 });
 
 test("removing a child from its own workspace returns to management after confirmation", async t => {
-  const plugin = { ...dependent, installed: true, action: "uninstall", label: "卸载 B 站插件", steps: [] };
+  const plugin = { ...dependent, installed: true, installedVersion: dependent.version, action: "uninstall", label: "卸载 B 站插件", steps: [] };
   const ui = controller(t, plugin, undefined, plugin.runtimeId);
   await ui.click();
   assert.ok(ui.dialogs[0].confirm);
@@ -201,6 +206,21 @@ test("removing a child from its own workspace returns to management after confir
   await ui.dialogs[0].confirm();
   assert.deepEqual(ui.posts, [{ id: "bilibili", action: "uninstall", planKey: plugin.planKey }]);
   assert.equal(ui.location.hash, "#plugins");
+});
+
+test("a customized official plugin previews its backup and submits one confirmed uninstall", async t => {
+  const row = { ...installed, removalBackup: { directory: ".artifacts/plugin-uninstall-backups", fileCount: 17,
+    extraPlugins: [{id:"gallery/helper", name:"附加工具"}] } };
+  const ui = controller(t, row);
+  await ui.click();
+  const [dialog] = ui.dialogs;
+  assert.equal(dialog.label, "备份并卸载 图库");
+  assert.match(dialog.body, /17 个程序文件/);
+  assert.ok(dialog.body.includes(row.removalBackup.directory));
+  assert.match(dialog.body, /附加工具/);
+  assert.deepEqual(ui.posts, []);
+  await dialog.confirm!();
+  assert.deepEqual(ui.posts, [{id:"gallery", action:"uninstall", planKey:row.planKey}]);
 });
 
 test("a single-plugin install runs on click and reports a rejected plan in an escaped dialog", async t => {

@@ -20,8 +20,8 @@ function upgradeLink(url) {
 function actionButton(state, plugin, action) {
   const install = action === "install";
   const verb = install ? "安装" : "卸载";
-  const label = state.officialBusy === plugin.id ? verb + "中…" : verb;
-  return `<button type="button" class="btn small ${install ? "tonal" : "official-remove"}" data-official-id="${e(plugin.id)}" data-official-action="${action}" aria-label="${e(verb + " " + plugin.name)}" ${state.officialBusy ? "disabled" : ""}>${label}</button>`;
+  const label = !install && state.removalPreview === plugin.runtimeId ? "核对中…" : state.officialBusy === plugin.id ? verb + "中…" : verb;
+  return `<button type="button" class="btn small ${install ? "tonal" : "official-remove"}" data-official-id="${e(plugin.id)}" data-official-action="${action}" aria-label="${e(verb + " " + plugin.name)}" ${state.officialBusy || state.removalPreview ? "disabled" : ""}>${label}</button>`;
 }
 
 // The catalog may include newer public entries. Only the host can supply a verified install plan.
@@ -42,9 +42,9 @@ function removeButton(state, runtimeId) {
   if (plugin) return actionButton(state, plugin, "uninstall");
   const community = state?.communityManaged?.find(item => item.id === runtimeId);
   if (!community) return "";
-  const pending = state.communityRemovalPreview === runtimeId;
+  const pending = state.removalPreview === runtimeId;
   const label = pending ? "核对中…" : state.officialBusy === runtimeId ? "卸载中…" : "卸载";
-  return `<button type="button" class="btn small official-remove" data-community-uninstall="${e(runtimeId)}" aria-label="卸载 ${e(community.name)}" ${state.officialBusy || state.communityRemovalPreview ? "disabled" : ""}>${label}</button>`;
+  return `<button type="button" class="btn small official-remove" data-community-uninstall="${e(runtimeId)}" aria-label="卸载 ${e(community.name)}" ${state.officialBusy || state.removalPreview ? "disabled" : ""}>${label}</button>`;
 }
 
 function installedBadge(state, runtimeId) {
@@ -251,28 +251,29 @@ export function confirmCommunityInstall(app, entry, plugin, stillCurrent) {
   }, e(plugin.buttonLabel || "确认安装"));
 }
 
-async function confirmCommunityUninstall(app, button) {
+async function confirmUninstall(app, plugin, source) {
   const { state, content } = app;
-  const id = button.dataset.communityUninstall;
-  const plugin = state.communityManaged?.find(item => item.id === id);
-  if (!plugin || button.closest("[data-official-manage-slot]")?.dataset.officialManageSlot !== id) return;
+  const { id } = plugin;
+  const runtimeId = source === "official" ? plugin.runtimeId : id;
+  const version = source === "official" ? plugin.installedVersion : plugin.version;
   const page = state.page;
   const current = () => state.page === page && !content.ownerDocument.getElementById("store-drawer")?.open &&
-    state.communityManaged?.some(item => item.id === id && item.version === plugin.version);
+    (source === "official" ? installedPlugin(state, runtimeId)?.installedVersion === version :
+      state.communityManaged?.some(item => item.id === id && item.version === version));
   if (!current()) return;
-  state.communityRemovalPreview = id;
+  state.removalPreview = runtimeId;
   paintSlots(content, state);
   let plan;
   try {
-    plan = await api("/api/community-plugins/uninstall/preview", { id });
+    plan = await api(`/api/${source}-plugins/uninstall/preview`, { id });
     if (!current()) return;
     if (plan.id !== id) throw Error("插件已变化，请重新查看。");
-    if (plan.action === "uninstall" && plan.installedVersion !== plugin.version) throw Error("已装版本已变化，请重新查看。");
+    if (plan.action === "uninstall" && plan.installedVersion !== version) throw Error("已装版本已变化，请重新查看。");
   } catch (error) {
     if (current()) openDialog(app, plugin, "暂时无法卸载 " + plugin.name, `<p class="official-dialog-text">${e(error.message)}</p>`);
     return;
   } finally {
-    state.communityRemovalPreview = null;
+    state.removalPreview = null;
     paintSlots(content, state);
   }
   const children = plan.bundledPlugins || [];
@@ -282,23 +283,33 @@ async function confirmCommunityUninstall(app, button) {
     openDialog(app, plugin, "暂时无法卸载 " + plugin.name, reason + (childList ? "<p>此发行包包含以下子插件。</p>" + childList : ""));
     return;
   }
+  const backup = plan.removalBackup;
+  const extra = backup?.extraPlugins || [];
+  const backupNote = backup ? `<p class="official-dialog-text">将先备份本机的 ${e(String(backup.fileCount))} 个程序文件，校验成功后再卸载。重装后如需找回定制程序，可查看实例目录 <code>${e(backup.directory)}</code> 下的备份。</p>` : "";
+  const extraNote = extra.length ? `<p>这些额外添加的子插件也会备份并卸载。</p><ul class="official-plan">${extra.map(child => `<li><strong>${e(child.name || child.id)}</strong><small>${e(child.id)}</small></li>`).join("")}</ul>` : "";
   const body = `<p class="official-dialog-text">将移除 <strong>${e(plugin.name)} v${e(plan.installedVersion)}</strong> 的程序文件。配置和用户数据会保留，重新安装后可以继续使用。</p>` +
-    (childList ? "<p>以下子插件随包卸载，其配置和用户数据也会保留。</p>" + childList : "");
+    backupNote + (childList ? "<p>以下子插件随包卸载，其配置和用户数据也会保留。</p>" + childList : "") + extraNote;
   openDialog(app, plugin, "卸载 " + plugin.name, body, async () => {
     if (!current()) throw Error("卸载计划已变化，请关闭并重新查看。");
-    try { await apply(app, { ...plan, runtimeId: id }, "community"); }
+    try { await apply(app, { ...plan, runtimeId }, source); }
     catch (error) { throw Error(failureMessage(error)); }
-  }, e("卸载 " + plugin.name), true);
+  }, e((backup ? "备份并卸载 " : "卸载 ") + plugin.name), true);
 }
 
 async function handleClick(app, event) {
-  if (app.state.officialBusy || app.state.communityRemovalPreview) return;
+  if (app.state.officialBusy || app.state.removalPreview) return;
   if (event.target.closest("[data-community-manage-retry]")) {
     app.communityManageSnapshot = null;
     return readCommunityManage(app);
   }
   const communityButton = event.target.closest("[data-community-uninstall]");
-  if (communityButton && !communityButton.disabled) return confirmCommunityUninstall(app, communityButton);
+  if (communityButton && !communityButton.disabled) {
+    const id = communityButton.dataset.communityUninstall;
+    const plugin = app.state.communityManaged?.find(item => item.id === id);
+    if (plugin && communityButton.closest("[data-official-manage-slot]")?.dataset.officialManageSlot === id)
+      return confirmUninstall(app, plugin, "community");
+    return;
+  }
   if (event.target.closest("[data-official-retry]")) return refresh(app);
   const button = event.target.closest("[data-official-action]");
   if (!button || button.disabled) return;
@@ -308,7 +319,8 @@ async function handleClick(app, event) {
   const plugin = app.state.officialPlugins?.find(item => item.id === button.dataset.officialId);
   if (!slot || !plugin || (action === "install" ? slot.dataset.officialStoreSlot !== plugin.id || plugin.installed
     : action !== "uninstall" || slot.dataset.officialManageSlot !== plugin.runtimeId || !plugin.installed)) return refresh(app);
-  const verb = action === "uninstall" ? "卸载" : "安装";
+  if (action === "uninstall") return confirmUninstall(app, plugin, "official");
+  const verb = "安装";
   if (plugin.reason || plugin.action !== action || !plugin.planKey) {
     const reason = plugin.reason || "插件状态已更新，请重新查看后再操作。";
     openDialog(app, plugin, "暂时无法" + verb + " " + plugin.name,
@@ -317,13 +329,10 @@ async function handleClick(app, event) {
   }
   const steps = plugin.steps || [];
   const components = plugin.components || [];
-  if (action === "uninstall" || components.length || steps.some(step => step.id !== plugin.id)) {
-    const body = action === "uninstall"
-      ? '<p class="official-dialog-text">只移除这个插件的程序文件。配置和用户资料会保留，重新安装后可以继续使用。</p>'
-      : installSteps(plugin);
-    openDialog(app, plugin, verb + " " + plugin.name, body, async () => {
+  if (components.length || steps.some(step => step.id !== plugin.id)) {
+    openDialog(app, plugin, verb + " " + plugin.name, installSteps(plugin), async () => {
       try { await apply(app, plugin); } catch (error) { throw Error(failureMessage(error)); }
-    }, e(plugin.label || verb), action === "uninstall");
+    }, e(plugin.label || verb));
     return;
   }
   const page = app.state.page;

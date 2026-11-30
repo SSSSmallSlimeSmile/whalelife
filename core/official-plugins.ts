@@ -4,13 +4,12 @@
  */
 import { createHash, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { lstat } from "node:fs/promises";
-import { join } from "node:path";
-import { directoryAt, inspectOfficialFiles, installOfficialFiles, replaceOfficialFiles, uninstallOfficialFiles } from "./official-package-files.ts";
+import { directoryAt, inspectOfficialFiles, installOfficialFiles, matchesReleaseManifest, replaceOfficialFiles, uninstallOfficialFiles } from "./official-package-files.ts";
+import { applyPluginRemoval, inspectPluginRemoval, pluginRemovalBackups } from "./plugin-removal-files.ts";
 import { ensureCachedPackage, ensureOfficialPackage } from "./official-package-download.ts";
 import { compareVersions as compare, compatibleHostFloor, stableVersion } from "./package-host-range.ts";
 import type { Runtime } from "./runtime.ts";
-import { readPackageInstalls, recordPackageInstalls, removeCommunityInstall, type CommunityInstallReceipt, type OfficialInstallReceipt } from "./community-install-receipts.ts";
+import { readPackageInstalls, receiptHasProgram, recordPackageInstalls, removePackageInstall, type CommunityInstallReceipt, type OfficialInstallReceipt } from "./community-install-receipts.ts";
 
 export type PackageRelease = {
   version: string; hostRange: string; platform: string; arch: string; sha256: string;
@@ -34,10 +33,13 @@ type CommunityPolicy = {
 };
 type Step = { action: "install" | "enable" | "reuse" | "uninstall" | "update"; id: string; name: string; version: string };
 type Item = { entry: Entry; pathId: string; eligible: Release[]; target?: Release; existing?: Release; installedVersion?: string; installed: boolean; reason: string; enabled: boolean; active: boolean; inventoryUnavailable?: boolean;
-  verifiedInstalledHash?: string; bundledPluginIds?: string[]; independentPluginIds?: string[]; receiptBundledPluginIds?: string[] };
+  verifiedInstalledHash?: string; bundledPluginIds?: string[]; independentPluginIds?: string[]; receiptBundledPluginIds?: string[];
+  removal?: Awaited<ReturnType<typeof inspectPluginRemoval>>; extraPluginIds?: string[] };
 const read = (file: string) => JSON.parse(readFileSync(new URL(file, import.meta.url), "utf8"));
 const registry: { plugins: Entry[]; installedBuilds?: InstalledBuild[] } = read("../market/official-releases.json");
-const cards: Card[] = read("../market/catalog.json").official;
+const catalog = read("../market/catalog.json");
+const cards: Card[] = catalog.official;
+const shippedChildren: readonly ReviewedChild[] = catalog.community ?? [];
 const hostVersion: string = read("../package.json").version;
 type Requirement = { version: string; minimum: boolean };
 const satisfies = (version: string, required: Requirement) => version === required.version ||
@@ -68,8 +70,10 @@ function dependencyOrder(root: Item, items: Map<string, Item>, updating: boolean
   visit(root);
   return [...ordered];
 }
-const spec = (item: Item, release: Release) => ({ directory: "plugins/" + item.pathId.split("/").join("/sub/"),
-  sha256: release.sha256, recognitionOnly: release.recognitionOnly, preserve: item.entry.preserve });
+const programDirectory = (id: string) => "plugins/" + id.split("/").join("/sub/");
+const removalSpec = (item: Item) => ({directory:programDirectory(item.pathId), preserve:item.entry.preserve});
+const spec = (item: Item, release: Release) => ({...removalSpec(item), sha256:release.sha256, recognitionOnly:release.recognitionOnly});
+const repositoryKey = (url: string) => url.replace(/\/$/, "").toLowerCase();
 function inventorySpec(item: Item, release: Release) {
   const files = spec(item, release);
   return release.inventorySha256 ? { ...files, sha256: release.inventorySha256, recognitionOnly: true } : files;
@@ -82,6 +86,7 @@ export class PluginPackages {
   private officialReceipts = new Map<string, OfficialInstallReceipt>();
   private receiptError = "";
   private unscannedDependents: CommunityInstallReceipt[] = [];
+  private staleChildren = new Map<string,CommunityInstallReceipt>();
   private runtime: Runtime;
   private entries: Entry[];
   private installedBuilds: InstalledBuild[];
@@ -223,10 +228,76 @@ export class PluginPackages {
     return item;
   }
 
+  /** Custom programs can leave the runtime only after the user confirms the exact backup snapshot. */
+  private async prepareRemoval(item: Item) {
+    if (!item.installed || this.receiptError) return;
+    const {entry, pathId: id, installedVersion:version} = item;
+    const receipt = (entry.community ? this.communityReceipts : this.officialReceipts).get(id);
+    const reported = this.runtime.records.get(id)!.manifest;
+    if (reported.builtin || (receipt && receipt.version !== version) ||
+        (receipt?.repository && entry.repository && repositoryKey(receipt.repository) !== repositoryKey(entry.repository))) {
+      item.reason = "当前安装与本机插件来源或版本不一致，请核对安装记录。";
+      return;
+    }
+    const loadedChildren = [...this.runtime.records.keys()].filter(child => child.startsWith(id + "/"));
+    const independent = new Set([...this.communityReceipts.keys(),...this.officialReceipts.keys()].filter(child => !this.staleChildren.has(child)));
+    for (const child of loadedChildren) {
+      if (independent.has(child) || item.bundledPluginIds?.includes(child)) continue;
+      if (this.community?.managedIds && !this.community.managedIds.has(child)) continue;
+      const record = this.runtime.records.get(child)!;
+      const standalone = this.entries.find(e => (e.parentId ? e.parentId + "/" + e.id : e.id) === child) ??
+        this.reviewedChildren.find(e => e.id === child) ?? shippedChildren.find(e => e.id === child);
+      if (!standalone?.repository) continue;
+      if (typeof record.manifest.repository === "string") {
+        if (repositoryKey(record.manifest.repository) === repositoryKey(standalone.repository)) independent.add(child);
+      } else for (const release of standalone.verifiedReleases ?? []) {
+        if (release.version !== record.manifest.version || (release.platform !== "any" && release.platform !== process.platform) ||
+            (release.arch !== "any" && release.arch !== process.arch)) continue;
+        const proof = {directory:programDirectory(child),sha256:release.inventorySha256 ?? release.sha256,
+          recognitionOnly:!!release.inventorySha256 || release.recognitionOnly};
+        if (await matchesReleaseManifest(this.runtime.root,proof).catch(() => false)) { independent.add(child); break; }
+      }
+    }
+    if (item.existing && ![...(item.independentPluginIds ?? []), ...loadedChildren].some(child =>
+      !item.existing!.bundledPluginIds?.includes(child) && !independent.has(child))) return;
+    const releases = entry.verifiedReleases.filter(r => r.version === version &&
+      (r.platform === process.platform || r.platform === "any") && (r.arch === process.arch || r.arch === "any"));
+    const historical = this.installedBuilds.filter(r => r.runtimeId === id && r.version === version &&
+      r.platform === process.platform && r.arch === process.arch);
+    const sameProject = typeof reported.repository === "string" && !!entry.repository &&
+      repositoryKey(reported.repository) === repositoryKey(entry.repository);
+    // A marketplace project can retire earlier releases. Its explicit local identity still permits a full backup,
+    // without treating the edited build as an approved release for update, badges, or installation.
+    if (!receipt && !releases.length && !historical.length && !sameProject) return;
+    try {
+      const snapshot = await inspectPluginRemoval(this.runtime.root, removalSpec(item));
+      const m = snapshot.manifest;
+      if (m.id !== id.split("/").at(-1) || m.version !== version ||
+          (m.repository != null && (typeof m.repository !== "string" || !entry.repository || repositoryKey(m.repository) !== repositoryKey(entry.repository)))) {
+        throw Error("磁盘上的插件 ID、仓库或版本与已收录的安装身份不符，已保留文件。");
+      }
+      if (!receipt && !m.repository && !item.existing) {
+        const proofs = [...releases.map(r => inventorySpec(item,r)), ...historical.map(r => ({...removalSpec(item),sha256:r.sha256,recognitionOnly:true}))];
+        let matches = false;
+        for (const proof of proofs) if (await matchesReleaseManifest(this.runtime.root,proof).catch(() => false)) { matches = true; break; }
+        if (!matches) throw Error("手动安装缺少可核对的仓库或原版插件清单，无法凭同名插件确认来源。");
+      }
+      // An installed receipt identifies its particular release when the public catalogue now points elsewhere.
+      const matching = receipt ? releases.filter(r => r.sha256 === receipt.sha256) : releases;
+      const bundled = item.bundledPluginIds ?? receipt?.bundledPluginIds ?? matching.flatMap(r => r.bundledPluginIds ?? []);
+      item.bundledPluginIds = [...new Set(bundled)];
+      const other = [...new Set([...snapshot.childIds,...loadedChildren])].filter(child => !item.bundledPluginIds!.includes(child));
+      item.independentPluginIds = snapshot.programChildIds.filter(child => !item.bundledPluginIds!.includes(child) && independent.has(child));
+      item.extraPluginIds = other.filter(child => !independent.has(child));
+      item.removal = snapshot;
+      item.reason = "";
+    } catch (error) { item.reason = errorText(error); }
+  }
+
   private dependents(item: Item, restored?: Item) {
-    const runtime = this.runtime, owned = new Set([item.pathId, ...(item.existing?.bundledPluginIds ?? [])]);
+    const runtime = this.runtime, owned = new Set([item.pathId, ...(item.bundledPluginIds ?? item.existing?.bundledPluginIds ?? []), ...(item.extraPluginIds ?? [])]);
     const community = item.entry.community;
-    const dependencyIds = community ? owned : new Set([item.pathId]);
+    const dependencyIds = owned;
     const services = new Set(community ? [...owned, item.entry.id] : [item.entry.id]);
     if (!item.pathId.includes("/"))
       for (const name of runtime.records.get(item.pathId)?.provided ?? []) services.add(name);
@@ -234,9 +305,9 @@ export class PluginPackages {
     const nameOf = (id: string) => this.communityReceipts.get(id)?.name ?? this.officialReceipts.get(id)?.name ??
       runtime.records.get(id)?.manifest.name ?? id;
     for (const id of item.independentPluginIds ?? []) result.set(id, nameOf(id));
-    for (const id of owned) if (community && id !== item.pathId && (this.communityReceipts.has(id) || this.officialReceipts.has(id)))
-      result.set(id, nameOf(id));
-    if (community) for (const receipt of this.unscannedDependents)
+    for (const receipts of [this.communityReceipts,this.officialReceipts]) for (const id of receipts.keys())
+      if (id.startsWith(item.pathId + "/") && !this.staleChildren.has(id)) result.set(id, nameOf(id));
+    for (const receipt of this.unscannedDependents)
       if (!owned.has(receipt.id) && receipt.dependencies.some(id => owned.has(id))) result.set(receipt.id, receipt.name);
     for (const record of runtime.records.values()) {
       if (record.manifest.builtin || owned.has(record.id)) continue;
@@ -248,11 +319,11 @@ export class PluginPackages {
       }
       const declared = this.entries.find(e => (e.parentId ? e.parentId + "/" + e.id : e.id) === record.id);
       // The restored release may predate a dependency just added in the new catalog metadata.
-      const dependsOnPackage = (id: string) => (community && owned.has(id)) || id === item.entry.id;
+      const dependsOnPackage = (id: string) => owned.has(id) || id === item.entry.id;
       const needs = restored && restored.pathId === record.id ? Object.keys(restored.existing!.dependencies).some(dependsOnPackage) :
         !receipt && declared?.requiredPlugins.some(dependsOnPackage);
       const consumes = (name: string) => {
-        if (community) {
+        if (community || item.removal) {
           // A child's services are private to its own subtree; an unrelated root can provide the same name.
           for (let at = record; at; at = at.parent) if (at.local?.has(name)) return owned.has(at.id);
           const provider = runtime.services.get(name);
@@ -267,7 +338,7 @@ export class PluginPackages {
     return result;
   }
 
-  private plan(item: Item, items: Map<string, Item>, updateVersion?: string) {
+  private plan(item: Item, items: Map<string, Item>, updateVersion?: string, removing = false) {
     const steps: Step[] = [];
     let reason = item.reason, upgradeUrl = "";
     const card = this.cards.find(card => card.id === item.entry.id);
@@ -280,34 +351,23 @@ export class PluginPackages {
       else if (!selected || compare(selected.version, item.installedVersion!) <= 0) reason = "没有此已审核且适合本机的新版。";
       else reason ||= this.reverseConstraint(item, selected, items);
     }
-    if (!update && item.installed && item.existing) {
+    if (!update && item.installed && (item.existing || item.removal)) {
       const used = this.dependents(item);
       if (this.receiptError) reason = this.receiptError;
-      else if (item.entry.community && item.pathId.includes("/")) {
+      else if ((item.entry.community || removing) && item.pathId.includes("/")) {
         for (const parent of items.values()) {
           if (!item.pathId.startsWith(parent.pathId + "/")) continue;
           const missingArchive = parent.reason === "尚未取得已验证的发行包" || parent.reason.startsWith("ENOENT");
-          const bundled = parent.existing?.bundledPluginIds ?? (missingArchive ? parent.receiptBundledPluginIds : undefined);
+          // The verified archive still identifies its children when an unrelated parent program was edited.
+          const bundled = parent.bundledPluginIds ?? parent.existing?.bundledPluginIds ?? (missingArchive ? parent.receiptBundledPluginIds : undefined);
           if (bundled?.includes(item.pathId)) reason = "此子插件随" + parent.entry.name + "发行，请从父插件管理卸载。";
           else if (!bundled)
             reason = "无法核对" + parent.entry.name + "的已装发行包，不能确认此子插件可单独卸载。";
           if (reason) break;
         }
       }
-      const managed = this.community?.managedIds;
-      const unmanaged = managed && item.independentPluginIds?.filter(id => !managed.has(id));
-      if (!reason) {
-        if (unmanaged?.length) {
-          const names = unmanaged.map(id => {
-            const name = this.runtime.records.get(id)?.manifest.name;
-            return name && name !== id ? `${name}（${id}）` : id;
-          });
-          reason = "父发行包之外的子插件没有独立卸载入口：" + names.join("、") + "。无法核对这些文件的归属，已保留父插件和子插件的文件。";
-          for (const id of used.keys()) if (unmanaged.some(child => id === child || id.startsWith(child + "/"))) used.delete(id);
-        }
-        if (used.size) reason += "请先卸载依赖它的插件：" + [...new Set(used.values())].join("、") + "。";
-      }
-      if (!reason) add(item, "uninstall", item.existing);
+      if (!reason && used.size) reason = "请先卸载依赖它的插件：" + [...new Set(used.values())].join("、") + "。";
+      if (!reason) steps.push({id:item.entry.id, name:item.entry.name, version:item.installedVersion!, action:"uninstall"});
     } else if (!reason && selected) {
       try {
         const requirements = new Map<Item, Requirement[]>();
@@ -353,6 +413,8 @@ export class PluginPackages {
     const label = steps.filter(s => s.action !== "reuse").map(s =>
       verbs[s.action] + (/^[A-Za-z]/.test(s.name) ? " " : "") + s.name + (s.id === "bilibili" ? "插件" : "")).join("并");
     const planKey = action ? createHash("sha256").update(JSON.stringify([item.entry.id, action,
+      ...(item.removal ? [item.pathId, item.removal.fingerprint, item.extraPluginIds, item.bundledPluginIds,
+        (item.entry.community ? this.communityReceipts : this.officialReceipts).get(item.pathId)?.sha256] : []),
       ...(update ? [item.existing?.sha256, item.installedVersion, item.pathId, item.entry.repository] : []),
       steps.map(s => { const p = items.get(s.id)!, r = releaseFor(p, s.version); return [s, p.enabled, p.active, r?.sha256,
         ...(p.entry.community || update ? [p.entry.repository, r] : [])]; })])).digest("hex") : "";
@@ -362,6 +424,8 @@ export class PluginPackages {
       enabled: item.installed && item.enabled,
       status: this.runtime.records.get(item.pathId)?.status ?? null,
       action, label, steps, components, reason, upgradeUrl, planKey,
+      ...(item.removal && {removalBackup:{directory:pluginRemovalBackups, fileCount:item.removal.fileCount,
+        extraPlugins:(item.extraPluginIds ?? []).map(id => ({id,name:String(this.runtime.records.get(id)?.manifest.name ?? item.removal!.childNames[id] ?? id)}))}}),
       bundledPlugins:(item.bundledPluginIds ?? item.existing?.bundledPluginIds ?? [])
         .map(id => ({id, name:String(this.runtime.records.get(id)?.manifest.name ?? id)})) };
   }
@@ -397,20 +461,25 @@ export class PluginPackages {
   }
 
   private async snapshot(updating = false, uninstallId?: string) {
-    const removing = uninstallId !== undefined && this.entries.some(e => e.community && e.id === uninstallId);
+    const target = uninstallId === undefined ? undefined : this.entries.find(e => e.id === uninstallId);
+    const removing = target !== undefined;
     await this.runtime.pluginState.load();
     this.unscannedDependents = [];
+    this.staleChildren.clear();
     try {
       const receipts = await readPackageInstalls(this.runtime.root);
       this.communityReceipts = receipts.community;
       this.officialReceipts = receipts.official;
       this.receiptError = "";
       if (removing) {
+        const targetId = target!.parentId ? target!.parentId + "/" + target!.id : target!.id;
         for (const receipt of [...receipts.community.values(), ...receipts.official.values()]) {
+          if (receipt.id.startsWith(targetId + "/") && !await receiptHasProgram(this.runtime.root,receipt)) {
+            this.staleChildren.set(receipt.id,receipt);
+            continue;
+          }
           if (!receipt.dependencies.length || this.runtime.records.has(receipt.id)) continue;
-          const dir = await directoryAt(this.runtime.root, "plugins/" + receipt.id.split("/").join("/sub/"));
-          if (dir && await lstat(join(dir, "plugin.yaml")).catch(error => { if (error.code !== "ENOENT") throw error; }))
-            this.unscannedDependents.push(receipt);
+          if (await receiptHasProgram(this.runtime.root,receipt)) this.unscannedDependents.push(receipt);
         }
       }
     } catch {
@@ -420,8 +489,13 @@ export class PluginPackages {
     }
     // Removal needs the target's own inventory and its ancestors' ownership. Other consumers
     // are checked against their receipts, catalog declarations and live service dependencies.
-    const entries = removing ? this.entries.filter(e => e.id === uninstallId || uninstallId.startsWith(e.id + "/")) : this.entries;
+    const fullId = (e: Entry) => e.parentId ? e.parentId + "/" + e.id : e.id;
+    const entries = target ? this.entries.filter(e => e === target || fullId(target).startsWith(fullId(e) + "/")) : this.entries;
     const items = await Promise.all(entries.map(entry => this.inspect(entry, updating, removing)));
+    if (target) {
+      const selected = items.find(item => item.entry.id === target.id)!;
+      await this.prepareRemoval(selected);
+    }
     return new Map(items.map(item => [item.entry.id, item]));
   }
 
@@ -447,7 +521,7 @@ export class PluginPackages {
     return this.runtime.managePackages(async () => {
       const items = await this.snapshot(false, id), item = items.get(id);
       if (!item?.installed) throw Object.assign(Error("未找到已安装的插件，请刷新插件管理。"), {status:409});
-      return this.plan(item, items);
+      return this.plan(item, items, undefined, true);
     });
   }
 
@@ -515,13 +589,14 @@ export class PluginPackages {
       const runtime = this.runtime, items = await this.snapshot(updating, input?.action === "uninstall" && typeof input.id === "string" ? input.id : undefined);
       const item = typeof input?.id === "string" && items.get(input.id);
       if (!item) throw Error("请选择官方目录内的插件。");
-      const plan = this.plan(item, items, updating ? input.version as string : undefined);
+      const plan = this.plan(item, items, updating ? input.version as string : undefined, input?.action === "uninstall");
       if (!plan.action || input.action !== plan.action || input.planKey !== plan.planKey)
         throw Object.assign(Error(plan.reason || "安装状态已变化，请刷新并确认新的操作。"), { status: 409 });
       const undo: Array<{ label: string; run: () => Promise<void> }> = [];
       let stage = "";
       let finishCommit: (() => void) | undefined;
       let replacement: Awaited<ReturnType<typeof replaceOfficialFiles>> | undefined;
+      let removalBackupPath: string | undefined;
       const transactionId = updating ? randomUUID() : undefined;
       let journal: Awaited<ReturnType<typeof import("./package-update-journal.ts").beginUpdateDependencies>>;
       const finishJournal = async () => {
@@ -605,9 +680,24 @@ export class PluginPackages {
           if (step.action === "reuse") continue;
           const p = items.get(step.id)!;
           const release = releaseFor(p, step.version);
+          if (step.action === "uninstall") {
+            stage = step.name + (p.removal ? " · 核验备份并卸载程序文件" : " · 卸载程序文件");
+            const owned = [p.pathId, ...(p.bundledPluginIds ?? release?.bundledPluginIds ?? []), ...(p.extraPluginIds ?? [])];
+            const active = [...runtime.records.values()].filter(record => record.status === "active").map(record => record.id as string);
+            if (owned.some(id => active.includes(id))) {
+              undo.push({label:"恢复" + step.name + "和原运行状态", run:() => this.resumeAffected(active)});
+              for (const id of owned) if (runtime.records.get(id)?.status === "active") await runtime.stop(id);
+            }
+            const expected = (p.entry.community ? this.communityReceipts : this.officialReceipts).get(p.pathId);
+            const commit = () => removePackageInstall(runtime.root,p.pathId,expected,!!p.entry.community,new Set(owned),this.staleChildren);
+            if (p.removal) removalBackupPath = await applyPluginRemoval(runtime.root,removalSpec(p),p.removal.fingerprint,commit);
+            else await uninstallOfficialFiles(runtime.root,inventorySpec(p,release),commit);
+            for (const id of owned) runtime.records.delete(id);
+            continue;
+          }
           const files = spec(p, release);
           if (journal && (step.action === "enable" || step.action === "install")) await journal.start(p.pathId);
-          stage = step.name + " · " + ({ install: "安装程序文件", enable: "启用依赖", uninstall: "卸载程序文件", update: "替换程序文件" }[step.action]);
+          stage = step.name + " · " + ({ install: "安装程序文件", enable: "启用依赖", update: "替换程序文件" }[step.action]);
           if (step.action === "update") {
             const old = p.existing!;
             const active = [...runtime.records.values()].filter(record => record.status === "active").map(record => record.id as string);
@@ -659,25 +749,6 @@ export class PluginPackages {
             const retired = (old.bundledPluginIds ?? []).filter(id => !release.bundledPluginIds?.includes(id));
             await this.resumeAffected(affected.filter(id => !retired.includes(id)));
             signal.throwIfAborted();
-            continue;
-          }
-          if (step.action === "uninstall") {
-            if (!p.entry.community) {
-              if (p.active) undo.push({ label: "恢复启用" + step.name, run: () => activate(p) });
-              await stop(p);
-              await uninstallOfficialFiles(runtime.root, inventorySpec(p, release));
-              forget(p, release);
-              continue;
-            }
-            const owned = [p.pathId, ...(release.bundledPluginIds ?? [])];
-            const active = [...runtime.records.values()].filter(record => record.status === "active").map(record => record.id as string);
-            if (owned.some(id => active.includes(id))) {
-              undo.push({label:"恢复" + step.name + "和原运行状态", run:() => this.resumeAffected(active)});
-              for (const id of owned) if (runtime.records.get(id)?.status === "active") await runtime.stop(id);
-            }
-            const expected = this.communityReceipts.get(p.pathId)?.sha256;
-            await uninstallOfficialFiles(runtime.root, inventorySpec(p, release), () => removeCommunityInstall(runtime.root, p.pathId, expected));
-            forget(p, release);
             continue;
           }
           if (step.action === "install") {
@@ -740,6 +811,11 @@ export class PluginPackages {
           await finishJournal();
           return {ok:true, message:item.entry.name + "已更新到 v" + plan.version + "，配置和数据已保留。"};
         }
+        if (removalBackupPath) {
+          runtime.logger.info("插件卸载备份已保存", {id:item.pathId, backupPath:removalBackupPath});
+          return {ok:true, backupPath:removalBackupPath,
+            message:item.entry.name + "已卸载，配置和数据已保留。程序备份位于实例目录下的 " + removalBackupPath};
+        }
         return { ok: true, message: item.entry.name + (plan.action === "install" ? "已安装并启用。" : "已卸载，配置和数据已保留。") };
       } catch (error) {
         const rolledBack: string[] = [], failed: string[] = [];
@@ -758,6 +834,10 @@ export class PluginPackages {
 }
 
 export class OfficialPlugins extends PluginPackages {
+  static forRemoval(runtime: Runtime, community: readonly ReviewedChild[] = []) {
+    return new OfficialPlugins(runtime, registry.plugins, registry.installedBuilds, cards, undefined, community);
+  }
+
   static forUpdate(runtime: Runtime, entries: Entry[], reviewedChildren: readonly ReviewedChild[]) {
     return new OfficialPlugins(runtime, entries, registry.installedBuilds, cards, undefined, reviewedChildren);
   }

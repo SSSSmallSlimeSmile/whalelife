@@ -74,18 +74,19 @@ function reviewedRelease(value: unknown, id: string, repository: string, require
     ...(parentCompatibility === "minimum" ? { parentCompatibility } : {}) };
 }
 
-function reviewedEntry(entry: Record<string, unknown>, id: string, primaryIds: ReadonlySet<string>) {
+function reviewedEntry(entry: Record<string, unknown>, id: string, primaryIds: ReadonlySet<string>, includeManual: boolean) {
   if (Object.hasOwn(entry, "parentCompatibility")) return invalid(id, "parentCompatibility 须登记在已审核发行包中");
-  if (entry.verifiedReleases === undefined) return;
+  if (entry.verifiedReleases === undefined && !includeManual) return;
+  const listedReleases = entry.verifiedReleases === undefined ? [] : entry.verifiedReleases;
   if (!validRepository(entry.repository) ||
       typeof entry.name !== "string" || !entry.name.trim() || typeof entry.installation !== "string" ||
       typeof entry.description !== "string" || !idList(entry.dependencies) || entry.dependencies.includes(id) ||
-      !Array.isArray(entry.verifiedReleases) || entry.verifiedReleases.length > 256)
+      !Array.isArray(listedReleases) || listedReleases.length > 256)
     return invalid(id, "仓库、依赖或发行版本列表不完整");
   if (id.includes("/") && !entry.dependencies.includes(id.slice(0, id.lastIndexOf("/"))))
     return invalid(id, "子插件需要登记直接父插件依赖");
   const releases: ReviewedCommunityRelease[] = [];
-  for (const value of entry.verifiedReleases) {
+  for (const value of listedReleases) {
     const release = reviewedRelease(value, id, entry.repository, entry.dependencies);
     const minimumHost = parseHostRange(release.hostRange)!.minimum;
     const overlaps = (a: string, b: string) => a === b || a === "any" || b === "any";
@@ -95,13 +96,14 @@ function reviewedEntry(entry: Record<string, unknown>, id: string, primaryIds: R
       if (primaryIds.has(child)) return invalid(id, "包内子插件 ID 已被占用：" + child);
     releases.push(release);
   }
-  if (releases.length) return { id, repository: entry.repository, name: entry.name, description: entry.description,
+  if (releases.length || includeManual) return { id, repository: entry.repository, name: entry.name, description: entry.description,
+    ...(version(entry.version) ? {version:entry.version} : {}),
     installation: entry.installation, dependencies: entry.dependencies, verifiedReleases: releases };
 }
 
 /** Validation tools fail closed on any error. Runtime readers can report and omit individual plugins. */
 export function reviewedCommunityEntries(catalog: unknown,
-    onInvalid: (error: InvalidReview) => void = error => { throw error; }): ReviewedCommunityEntry[] {
+    onInvalid: (error: InvalidReview) => void = error => { throw error; }, includeManual = false): ReviewedCommunityEntry[] {
   if (!record(catalog) || !Array.isArray(catalog.community) || !Array.isArray(catalog.official))
     return invalid("catalog", "目录结构不完整");
   const primaryIds = new Set(reservedIds);
@@ -122,7 +124,7 @@ export function reviewedCommunityEntries(catalog: unknown,
     try {
       if (!record(entry) || !pluginId(entry.id)) invalid("catalog", "插件 ID 无效或重名");
       if (duplicates.has(entry.id)) invalid(entry.id, "插件 ID 无效或重名");
-      const plugin = reviewedEntry(entry, entry.id, primaryIds);
+      const plugin = reviewedEntry(entry, entry.id, primaryIds, includeManual);
       if (!plugin) continue;
       for (const child of plugin.verifiedReleases.flatMap(release => release.bundledPluginIds ?? [])) {
         const owner = owners.get(child);
@@ -146,7 +148,7 @@ export function reviewedCommunityEntries(catalog: unknown,
 }
 
 export async function readPublishedCommunityReviews(shutdown: AbortSignal, request = fetch,
-    onInvalid: (error: InvalidReview) => void = error => console.warn(error.message)) {
+    onInvalid: (error: InvalidReview) => void = error => console.warn(error.message), includeManual = false) {
   const response = await request(publishedCatalog, { cache: "no-store", redirect: "error", credentials: "omit",
     referrerPolicy: "no-referrer", signal: AbortSignal.any([shutdown, AbortSignal.timeout(8_000)]) });
   if (!response.ok || !response.body) {
@@ -164,5 +166,5 @@ export async function readPublishedCommunityReviews(shutdown: AbortSignal, reque
       chunks.push(item.value);
     }
   } finally { reader.releaseLock(); }
-  return reviewedCommunityEntries(JSON.parse(Buffer.concat(chunks).toString("utf8")), onInvalid);
+  return reviewedCommunityEntries(JSON.parse(Buffer.concat(chunks).toString("utf8")), onInvalid, includeManual);
 }

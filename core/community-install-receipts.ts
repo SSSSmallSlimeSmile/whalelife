@@ -2,10 +2,11 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  * Additional terms under AGPLv3 Section 7: see LICENSE-ADDITIONAL.
  */
-import { lstat, readFile } from "node:fs/promises";
+import { lstat, readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import { atomic } from "./memory.ts";
-import { directoryAt } from "./official-package-files.ts";
+import { directoryAt, isPackageDataPath } from "./official-package-files.ts";
 import { validPluginId } from "./plugin-state.ts";
 import { parseHostRange } from "./package-host-range.ts";
 
@@ -67,14 +68,55 @@ export async function recordPackageInstalls(root: string, installs: CommunityIns
   await savePackageInstalls(root, current);
 }
 
+/** Old uninstallers sometimes left a receipt and data directories after removing every program file. */
+export async function receiptHasProgram(root: string, receipt: CommunityInstallReceipt) {
+  const base = await directoryAt(root,"plugins/" + receipt.id.split("/").join("/sub/"));
+  if (!base) return false;
+  const preserve = (receipt as Partial<OfficialInstallReceipt>).preserve;
+  async function occupied(parent: string): Promise<boolean> {
+    const directory = await directoryAt(base!,parent);
+    if (!directory) return false;
+    for (const item of await readdir(directory,{withFileTypes:true})) {
+      const path = parent ? parent + "/" + item.name : item.name;
+      if (item.isSymbolicLink()) return true;
+      if (isPackageDataPath(path,preserve)) continue;
+      if (!item.isDirectory() || await occupied(path)) return true;
+    }
+    return false;
+  }
+  return occupied("");
+}
+
 /** Commit while the removed program files are still in the file transaction's rollback area. */
-export async function removeCommunityInstall(root: string, id: string, expectedSha256: string | undefined) {
+export async function removePackageInstall(root: string, id: string, expected: CommunityInstallReceipt | undefined, community: boolean,
+  removedIds: ReadonlySet<string>, staleChildren: ReadonlyMap<string,CommunityInstallReceipt>) {
   const current = await readPackageInstalls(root);
-  const receipt = current.community.get(id);
-  if (receipt?.sha256 !== expectedSha256) throw Error("社区插件的安装记录已变化，请重新确认卸载。");
-  if (!receipt) return;
-  current.community.delete(id);
+  const selected = community ? current.community : current.official;
+  const receipt = selected.get(id);
+  if (!isDeepStrictEqual(receipt,expected) || (community ? current.official : current.community).has(id))
+    throw Error("插件的安装记录已变化，请重新确认卸载。");
+  let pruned = false;
+  for (const records of [current.official,current.community]) for (const child of records.values()) {
+    if (!child.id.startsWith(id + "/")) continue;
+    if (!isDeepStrictEqual(child,staleChildren.get(child.id)) || await receiptHasProgram(root,child))
+      throw Error("子插件的安装记录已变化，请重新确认卸载。");
+    records.delete(child.id);
+    pruned = true;
+  }
+  for (const other of [...current.community.values(), ...current.official.values()]) {
+    if (other.id === id || !other.dependencies.some(dep => removedIds.has(dep))) continue;
+    if (await receiptHasProgram(root,other)) throw Error("请先卸载依赖它的插件：" + other.name + "。");
+  }
+  if (!receipt && !pruned) return;
+  selected.delete(id);
   await savePackageInstalls(root, current);
+}
+
+/** Older internal callers remove community receipts by their pinned release hash. */
+export async function removeCommunityInstall(root: string, id: string, expectedSha256: string | undefined) {
+  const expected = (await readPackageInstalls(root)).community.get(id);
+  if (expected?.sha256 !== expectedSha256) throw Error("社区插件的安装记录已变化，请重新确认卸载。");
+  return removePackageInstall(root,id,expected,true,new Set([id]),new Map());
 }
 
 async function savePackageInstalls(root: string, current: Awaited<ReturnType<typeof readPackageInstalls>>) {

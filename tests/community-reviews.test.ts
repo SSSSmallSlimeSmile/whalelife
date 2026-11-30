@@ -53,6 +53,14 @@ test("同一子插件不能同时由独立条目与另一发行包管理", () =>
   ]}), /已被占用/);
 });
 
+test("安装说明型条目可用于管理已装程序，不授予安装或下载权限", async () => {
+  const catalog = {official:[],community:[{...item,version:"1.2.0"}]};
+  const manage = await readPublishedCommunityReviews(new AbortController().signal,
+    async () => Response.json(catalog), undefined, true);
+  assert.deepEqual(manage.map(r => [r.id,r.version,r.repository,r.verifiedReleases]),[[item.id,"1.2.0",repo,[]]]);
+  assert.deepEqual(reviewedCommunityEntries(catalog),[]);
+});
+
 test("线上目录隔离错误插件及重名条目，仍为独立插件提供已审核的精确宿主版本", async () => {
   const good = {...item, verifiedReleases:[{...release, hostRange:"=0.1.1"}]};
   const invalid = {...item, id:"broken", verifiedReleases:[release, {...release, hostRange:"unsupported"}]};

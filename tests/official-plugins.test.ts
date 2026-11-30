@@ -48,6 +48,36 @@ async function fixture(t: TestContext, broken = false, required = "1.0.0", paren
   return { root, runtime, manager, get, apply, create, createParent, parentFiles: parent.files, packages: [parent, child] };
 }
 
+test("official removal backs up the confirmed local programs and preserves custom data directories across reinstall", async t => {
+  const f = await fixture(t);
+  const entry = {...f.packages[0].entry, preserve:["media/library"]};
+  const manager = new OfficialPlugins(f.runtime, [entry]);
+  const dir = join(f.root, "plugins/surf");
+  await manager.apply((await manager.list()).plugins[0]);
+  await mkdir(join(dir, "media/library"), {recursive:true});
+  await writeFile(join(dir, "media/library/picture.png"), "original picture");
+  await writeFile(join(dir, "custom.ts"), "first version");
+  const first = await manager.uninstallPlan("surf");
+  assert.equal(first.action, "uninstall", first.reason);
+  assert.ok(first.removalBackup);
+  await writeFile(join(dir, "custom.ts"), "revised version");
+  await assert.rejects(manager.apply(first));
+  assert.equal(await readFile(join(dir, "custom.ts"), "utf8"), "revised version");
+  const confirmed = await manager.uninstallPlan("surf");
+  assert.notEqual(first.planKey,confirmed.planKey);
+  const result = await manager.apply(confirmed);
+  assert.ok(result.ok && result.backupPath);
+  assert.equal(await readFile(join(f.root, result.backupPath!, "program/custom.ts"), "utf8"), "revised version");
+  assert.equal(await readFile(join(dir, "media/library/picture.png"), "utf8"), "original picture");
+  assert.equal(f.runtime.records.has("surf"), false);
+  const receipt = JSON.parse(await readFile(join(f.root, "config/community-installs.json"), "utf8"));
+  assert.ok(!receipt.officialInstalls.some((r: {id:string}) => r.id === "surf"));
+  await manager.apply((await manager.list()).plugins[0]);
+  assert.equal(f.runtime.records.get("surf")?.status, "active");
+  assert.equal(await readFile(join(dir, "media/library/picture.png"), "utf8"), "original picture");
+  await assert.rejects(readFile(join(dir, "custom.ts")), {code:"ENOENT"});
+});
+
 test("a clean old host can update a manually installed official build using only its published historical inventory", async t => {
   const f = await fixture(t);
   const original = f.packages[0], next = await f.createParent("1.1.0");
@@ -363,7 +393,7 @@ async function isolatedManager(root: string, plugins: unknown[], installedBuilds
   const core = join(root, "core"), market = join(root, "market");
   await mkdir(core);
   await mkdir(join(market, "inventories"), { recursive: true });
-  for (const file of ["official-plugins.ts", "official-package-files.ts", "instance-directory.ts", "official-package-download.ts",
+  for (const file of ["official-plugins.ts", "official-package-files.ts", "plugin-removal-files.ts", "plugin-removal-recovery.ts", "instance-directory.ts", "official-package-download.ts",
     "community-install-receipts.ts", "plugin-replacement-recovery.ts", "package-update-journal.ts", "package-host-range.ts", "plugin-state.ts", "channel-history.ts", "memory.ts"]) {
     await copyFile(new URL("../core/" + file, import.meta.url), join(core, file));
   }
