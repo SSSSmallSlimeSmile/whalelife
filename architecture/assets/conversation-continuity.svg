@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1200" height="570" viewBox="0 0 1200 570" role="img" aria-labelledby="title desc">
-  <title id="title">WhaleLife · 经历延续，能力生长 / One companion, growing abilities</title>
+  <title id="title">WhaleLife · 不同入口，同一个大脑 / Different channels, one brain</title>
   <desc id="desc">虚构对话示意。用户先在 QQ 提到周六去海边、带相机，随后在网页中继续询问。需要安装 QQ 插件并配置为使用同一会话。Illustrated example with fictional dialogue; requires the QQ plugin and the same session.</desc>
   <defs>
     <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#f7f5ff"/><stop offset="1" stop-color="#f4f8ff"/></linearGradient>
@@ -7,8 +7,8 @@
   </defs>
   <rect x="1" y="1" width="1198" height="568" rx="28" fill="url(#bg)" stroke="#e6e2f3" stroke-width="2"/>
   <g font-family="Inter,Segoe UI,Microsoft YaHei,PingFang SC,sans-serif">
-    <text x="42" y="57" fill="#2d2944" font-size="28" font-weight="700">经历延续，能力生长</text>
-    <text x="42" y="87" fill="#726b87" font-size="18">One companion. Growing abilities. A continuing story.</text>
+    <text x="42" y="57" fill="#2d2944" font-size="28" font-weight="700">不同入口，同一个大脑</text>
+    <text x="42" y="87" fill="#726b87" font-size="18">Different channels. One brain. More skills.</text>
     <rect x="873" y="30" width="285" height="36" rx="18" fill="#ebe7fa"/>
     <text x="1015" y="54" text-anchor="middle" fill="#62558d" font-size="15">对话示意 · Illustrated example</text>
 
@@ -28,8 +28,8 @@
     <path d="M475 282h12m210 0h14" fill="none" stroke="#b3a6df" stroke-width="3" stroke-linecap="round"/>
     <path d="m704 276 7 6-7 6" fill="none" stroke="#b3a6df" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
     <rect x="480" y="217" width="224" height="136" rx="22" fill="url(#purple)"/>
-    <text x="592" y="250" text-anchor="middle" fill="#fff" font-size="23" font-weight="700">同一个 AI</text>
-    <text x="592" y="277" text-anchor="middle" fill="#e5defd" font-size="15">One companion</text>
+    <text x="592" y="250" text-anchor="middle" fill="#fff" font-size="23" font-weight="700">同一个大脑</text>
+    <text x="592" y="277" text-anchor="middle" fill="#e5defd" font-size="15">One brain</text>
     <text x="592" y="310" text-anchor="middle" fill="#fff" font-size="16">人格 · 会话 · 记忆</text>
     <text x="592" y="332" text-anchor="middle" fill="#e5defd" font-size="15">Persona · Session · Memory</text>
     <path d="M592 353v25" fill="none" stroke="#b3a6df" stroke-width="2"/>
