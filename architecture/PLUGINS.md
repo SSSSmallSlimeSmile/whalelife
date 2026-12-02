@@ -212,7 +212,7 @@ QQ接入只需由QQ插件会话在**父插件**plugin.yaml加入上述声明，Q
 | `ctx.sessions.current()` | 获取主干与Web共用的当前会话ID；没有选择时按下述规则初始化 |
 | `ctx.sessions.context(id,persona)` | 当前指定人格下该会话的上下文与用量状态；兼容新增预计占比及日记状态，读取不改变当前会话 |
 | `ctx.sessions.run({sessionId?,persona?,text,permission?,origin?,signal?,onChunk?})` | 省略sessionId使用当前会话，省略persona使用当前Web人格；走完整人格、记忆、模型、权限、工具及用量统计流程 |
-| `ctx.sessions.runTransient(input)` | 参数与返回类型同run；text仅作为本轮插件输入，不保存为user消息，不持久化检索query；本轮工具续轮仍保留它 |
+| `ctx.sessions.runTransient(input)` | 默认参数与返回类型同run；text仅作为本轮插件输入，不保存为user消息，不持久化检索query；支持下述可探测的单次隔离选项 |
 | `ctx.sessions.enqueue(input)` | 与run相同的完整会话，忙时进入主干统一会话队列；返回最终文本Promise<string> |
 | `ctx.sessions.enqueueTransient(input)` | 与runTransient相同的临时输入，忙时排队；可在执行前重新判断有效性 |
 
@@ -224,7 +224,31 @@ connection(id) 每次重新读取有效配置，拒绝不存在、停用或类�
 
 `runTransient` 是兼容新增入口，使用前检查 `typeof ctx.sessions.runTransient === "function"`，旧宿主缺少时明确提示，不能回退到会污染历史的run。临时输入带真实插件来源及“不是真人发言”的明确标记，协议层使用user消息开启新一轮，但不保存为user历史。协议角色不代表实际来源。人格、既有记忆、权限、工具、取消、上下文预算、流式回调及用量沿用同一链路。结束/失败/取消后不进入原始聊天、未来历史、记忆候选或摘要材料。普通run和Web聊天默认持久化行为不变。
 
-该入口仅改变输入持久化：助手最终文字及明确记录的实际业务经历默认仍按原契约保存；若显式调用registerTransient工具，另遵循本文技术执行的临时工具契约。自动工具投影仅供审计，不作日常回忆。返回值仍是Promise<string>；没有最终文字仍会报错，取消仍是取消，不因此被主干算作成功。角色实际决定由插件用recordExperience记录。插件的静默结束流程、是否执行及后续策略不由此入口代办。
+未指定下述隔离选项时，该入口仅改变输入持久化：助手最终文字及明确记录的实际业务经历默认仍按原契约保存；若显式调用registerTransient工具，另遵循本文技术执行的临时工具契约。自动工具投影仅供审计，不作日常回忆。返回值仍是Promise<string>；没有最终文字仍会报错，取消仍是取消，不因此被主干算作成功。角色实际决定由插件用recordExperience记录。插件的静默结束流程、是否执行及后续策略不由此入口代办。
+
+### 单次临时任务的隔离上下文
+
+`ctx.sessions.isolatedContext === true` 表示宿主支持本节能力。必须先检测这个确切标志；旧宿主即使已有 `runTransient`，也可能忽略新字段并带入全部记忆。缺少支持时明确提示不可用，不能回退全量。
+
+```ts
+if (ctx.sessions.isolatedContext !== true) throw Error("当前宿主不支持单次上下文隔离");
+const reply = await ctx.sessions.enqueueTransient({
+  sessionId, persona, text: taskMaterial, signal,
+  context: { mode: "isolated", tools: ["my_task_view", "my_task_action"] },
+});
+```
+
+- `context` 仅供 `runTransient` / `enqueueTransient` 使用；省略完全沿用旧行为，其他模式或普通入口误传会被拒绝。对象与工具名单在排队前复制；选择不写入会话设置，不新建会话，也不改变当前人格或模型配置。
+- 本次直接读取所选人格的基础正文及其实际模型，保留时间、来源、权限、流式回调、容量检查与取消；不读取普通会话历史、共享/独立事实、日记、旧摘要、召回或插件扩展记忆，也不触发自动整理。每轮工具续接只保留本任务输入及本轮结果。原会话仍负责排队和累计用量。
+- `tools` 是明确允许的插件工具名，默认空名单，最多128项。主干内建记忆和执行档案工具不可带入。名单外工具不提供定义，模型即使自行返回调用也不会执行；本轮已快照的工具实例停用或重载后不替换执行。原有权限仍生效，名单不等于授权提权。
+- 工具收到 `ToolSession.contextScope: "isolated"`、`allowedTools` 和宿主签发的 `contextScopeId`，委托 `ctx.tools.call` 时应原样传递该会话对象；继承此范围的名单外、内建及中途换代工具调用会被拒绝。句柄只在本任务执行期间有效，完成、失败或取消后失效。这个标记与控制临时资料保存的 `transientContext` 不同。
+- 排队去重仍按插件实例、会话及 `key` 处理，首个输入有效；全量与隔离任务分开，隔离任务的不同工具集合也分开，避免窄范围请求复用宽范围结果。相同集合的排列顺序不影响去重。调用方仍须为不同业务任务使用不同的键。
+- **允许的插件工具必须只提供当前任务资料。** 主干不根据工具名称猜测其业务，不改写工具定义。插件主动读取核心记忆、自己的文件、外部服务，或主动丢掉调用范围，仍由插件遵守契约；该能力不是任意插件代码或操作系统的安全沙箱。调用方必须核实明确允许的工具不会自行把桌外资料混进来。
+- 该选项只收窄输入，不是结果保存开关。最终回复、临时工具回执与插件明确记录的经历继续遵守原契约；是否将任务结果带回普通会话由插件既有业务决定。隔离请求用量仍计入原会话，记录与诊断标有 `context_scope: "isolated"`；`context().usage` 的同名可选字段标明上次请求范围，`settings_changed` 为真，不能把该次小输入误当成普通会话的完整上下文大小。
+
+验收见 `tests/isolated-context.test.ts`：使用隔离宿主、真实测试插件子进程与模型替身，不调用真实模型或修改正式记忆。主干不包含任何具体渠道、游戏或子插件分支。
+
+### 思考模式工具协议
 
 思考模式工具协议：ChatReply与ChatMessage兼容新增可选reasoning_content。流式响应同时识别字符串reasoning别名，统一以reasoning_content返回；两者分别累计，标准字段优先（含显式空字符串），不重复拼接；null或非字符串不当作正文，完全缺失时仍省略。reasoning_tokens只保留为用量，不用于补造正文；结构化reasoning_details保留于原始诊断，不转换为协议思考文本。原始llm.chat调用者自行按供应商协议回传；完整sessions链路会收集流式原值，并在本轮每次工具续轮中原样携带，不作为onChunk文字、不自动存入经历或认知。本轮结束后丢弃，避免临时输入经思考数据进入未来记忆。对于DeepSeek（官方地址或deepseek模型名）以及明确thinking.type=enabled的兼容接口，启用工具时将已完成历史包装为带原角色、正文和来源的历史引用，不将缺少思考数据的旧assistant记录冒充未完成的协议续轮，默认不补造reasoning_content。历史仍受原上下文窗口与预算控制，引用转义开销和当轮思考字段均纳入请求预算。显式关闭thinking或无工具时保留普通历史消息表示。若此模式下工具响应未提供必须的字段，报出明确错误并停止该工具调用，不自动重试或关闭用户思考设置。规则依据[DeepSeek思考工具调用文档](https://api-docs.deepseek.com/guides/thinking_mode/#tool-calls)。
 

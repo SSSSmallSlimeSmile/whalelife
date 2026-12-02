@@ -12,6 +12,7 @@ import { toolContentSnapshot, ToolContentError } from "./tool-content.ts";
 import type { ToolContentPart } from "./plugin-api.ts";
 import type { ExecutionArchive } from "./execution-archive.ts";
 import { echoesPrivateChannelImage } from "./channel-images.ts";
+import { isolatedToolAllowed } from "./session-isolation.ts";
 export class Tools {
   entries = new Map<string, any>();
   logger: Logger;
@@ -21,6 +22,7 @@ export class Tools {
   diagnostics?: Diagnostics;
   private persisted = new WeakMap<object, { ok: boolean; result: unknown; transient: true }>();
   private media = new WeakMap<object, { content: ToolContentPart[]; signal: AbortSignal }>();
+  private isolatedContexts = new Map<string, { sessionId: string; entries: Map<string, any> }>();
   constructor(logger: Logger, overrides: any = {}) {
     this.logger = logger;
     this.overrides = { remember_fact: "full", ...overrides };
@@ -69,6 +71,23 @@ export class Tools {
   }
   stored(result: any) { return this.persisted.get(result) ?? result; }
   multimodal(result: object) { return this.media.get(result); }
+  openIsolatedContext(sessionId: string, names: readonly string[]) {
+    const entries = new Map<string, any>();
+    for (const name of names) {
+      const entry = this.entries.get(name);
+      if (!isolatedToolAllowed(entry, names)) throw Error("隔离任务工具不可用或不属于插件工具：" + name);
+      entries.set(name, entry);
+    }
+    const id = randomUUID();
+    this.isolatedContexts.set(id, { sessionId, entries });
+    return { id, entries };
+  }
+  closeIsolatedContext(id: string) { this.isolatedContexts.delete(id); }
+  private withinContext(session: any, tool: any) {
+    if (session.contextScope !== "isolated") return true;
+    const scope = this.isolatedContexts.get(session.contextScopeId);
+    return !!tool && !!scope && scope.sessionId === session.id && scope.entries.get(tool.name) === tool;
+  }
   async call(name: string, args: any, session: any, callId = randomUUID(), turn: ToolTurn = { transient: false }) {
     const diagnostics = this.diagnostics;
     if (!diagnostics?.enabled) return this.invoke(name, args, session, callId, turn);
@@ -95,7 +114,8 @@ export class Tools {
   }
   private async invoke(name: string, args: any, session: any, callId: string, turn: ToolTurn) {
     const tool = this.entries.get(name);
-    if (tool?.transientResult || session.transientContext) turn.transient = true;
+    const withinScope = this.withinContext(session, tool);
+    if ((withinScope && tool?.transientResult) || session.transientContext) turn.transient = true;
     const storedName = turn.transient && !tool ? "[未注册工具]" : name;
     const started = Date.now();
     const execution = turn.execution ?? (session.id ? await this.executionArchive?.start(session.id, {
@@ -141,6 +161,8 @@ export class Tools {
       return returned;
     };
     try {
+      if (!withinScope)
+        throw Error("工具不在本次隔离任务允许的范围内");
       if (!tool) throw Error("工具不存在");
       const signal = AbortSignal.any([tool.signal, ...(session.signal ? [session.signal] : [])]);
       signal.throwIfAborted();
@@ -161,6 +183,8 @@ export class Tools {
             : "工具已关闭",
         );
       signal.throwIfAborted();
+      // Archival writes above can yield while the task completes. Do not start a late delegate.
+      if (!this.withinContext(session, tool)) throw Error("隔离任务已结束或工具范围已失效");
       const result = await tool.run(args, { ...session, signal, ...(turn.transient ? { transientContext: true } : {}) });
       // Cancellation cannot undo a completed external operation or replace its true result.
       if (tool.transientResult) {
