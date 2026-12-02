@@ -2,19 +2,21 @@
 
 [简体中文](README.md) · **English**
 
-**One companion. A continuous history. New capabilities.**
+**One brain. Different channels. More skills.**
 
-WhaleLife is a self-hosted AI companion framework built around continuity of self. The core maintains its persona, sessions, and memory; plugins give that companion new ways to perceive and act. The design goal is a consistent sense of the same companion as its experiences accumulate and its capabilities grow.
+WhaleLife is a self-hosted AI companion framework. Talk to it on QQ or in the web console, then add plugins that let it browse the web, explore Bilibili, or use a computer. The core manages its persona, sessions, and memory, so those channels and capabilities can serve **the same companion**.
 
 [Get started](#get-started) · [Explore plugins](#add-new-capabilities) · [Documentation](#documentation-and-contributing) · [Report an issue](https://github.com/iinukami/whalelife/issues)
 
-## A conversation that carries forward
+## A different place to chat. The same companion.
 
-![Illustrated example of continuing one conversation between QQ and the web console](architecture/assets/conversation-continuity.svg)
+![One brain: persona, session, and memory connect QQ, the web console, and plugin capabilities](architecture/assets/conversation-continuity.svg)
 
-*Illustrated example with fictional dialogue. To continue a conversation across QQ and the web console, install and configure the QQ plugin and use the same session. QQ uses the persona selected in the core. Separate sessions keep their own history by default.*
+*Illustrated example with fictional dialogue. Install the QQ plugin and configure QQ and the web console to use the same persona and session. Separate sessions keep their own history by default.*
 
-Tell your companion about a book on QQ, then return to the web console and continue talking about it. With both interfaces connected to the same session, that earlier exchange remains part of the conversation. Add web browsing later, and the same companion can use it to look something up. A new plugin adds a capability around the existing persona and history.
+Tell it on QQ, “Let's go to the beach on Saturday. Remember the camera.” Back in the web console, ask, “Where are we going on Saturday?” With the same persona and session, it can pick up that earlier conversation. Add a browsing plugin, and it can look up the destination and use what it finds in the conversation.
+
+Plugins are new skills it learns. Adding a chat channel or a tool lets you keep the existing persona and session; plugins can also record actual experiences for later conversations. “One brain” refers to that shared persona and memory. You can still change models or choose different models for different tasks.
 
 You choose the model and edit the persona. Changing a persona keeps the current session unless you explicitly create a new one. Automatic diary summarization is off by default; you can enable it at a context-usage threshold you choose. Diary entries then replace the corresponding messages in the model's context while the original records remain available. Model context limits still apply.
 
