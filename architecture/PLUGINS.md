@@ -210,6 +210,7 @@ QQ接入只需由QQ插件会话在**父插件**plugin.yaml加入上述声明，Q
 | `ctx.sessions.list()` | 已存在的未删除会话ID、名称、更新时间 |
 | `ctx.sessions.create(name?)` | 显式创建空会话，返回ID |
 | `ctx.sessions.current()` | 获取主干与Web共用的当前会话ID；没有选择时按下述规则初始化 |
+| `ctx.sessions.currentPersona?()` | 可选只读入口，返回当前 Web 默认人格 ID（`Promise<string>`）；先检测方法存在，需要固定身份时将此 ID 显式传给后续会话调用 |
 | `ctx.sessions.context(id,persona)` | 当前指定人格下该会话的上下文与用量状态；兼容新增预计占比及日记状态，读取不改变当前会话 |
 | `ctx.sessions.run({sessionId?,persona?,text,permission?,origin?,signal?,onChunk?})` | 省略sessionId使用当前会话，省略persona使用当前Web人格；走完整人格、记忆、模型、权限、工具及用量统计流程 |
 | `ctx.sessions.runTransient(input)` | 默认参数与返回类型同run；text仅作为本轮插件输入，不保存为user消息，不持久化检索query；支持下述可探测的单次隔离选项 |
@@ -224,7 +225,34 @@ connection(id) 每次重新读取有效配置，拒绝不存在、停用或类�
 
 `runTransient` 是兼容新增入口，使用前检查 `typeof ctx.sessions.runTransient === "function"`，旧宿主缺少时明确提示，不能回退到会污染历史的run。临时输入带真实插件来源及“不是真人发言”的明确标记，协议层使用user消息开启新一轮，但不保存为user历史。协议角色不代表实际来源。人格、既有记忆、权限、工具、取消、上下文预算、流式回调及用量沿用同一链路。结束/失败/取消后不进入原始聊天、未来历史、记忆候选或摘要材料。普通run和Web聊天默认持久化行为不变。
 
-未指定下述隔离选项时，该入口仅改变输入持久化：助手最终文字及明确记录的实际业务经历默认仍按原契约保存；若显式调用registerTransient工具，另遵循本文技术执行的临时工具契约。自动工具投影仅供审计，不作日常回忆。返回值仍是Promise<string>；没有最终文字仍会报错，取消仍是取消，不因此被主干算作成功。角色实际决定由插件用recordExperience记录。插件的静默结束流程、是否执行及后续策略不由此入口代办。
+未指定下述 `task` 选项时，该入口仅改变输入持久化：助手最终文字及明确记录的实际业务经历默认仍按原契约保存；若显式调用registerTransient工具，另遵循本文技术执行的临时工具契约。自动工具投影仅供审计，不作日常回忆。返回值仍是Promise<string>；没有最终文字仍会报错，取消仍是取消，不因此被主干算作成功。角色实际决定由插件用recordExperience记录。插件的静默结束流程、是否执行及后续策略不由此入口代办。
+
+### 首笔临时任务资料与工具排除
+
+先检测 `ctx.sessions.transientTaskData === true`，再使用 `runTransient/enqueueTransient` 的 `task`。这让已有任务资料直接进入首次请求，省去只为读资料而发生的一轮工具往返；不增加模型预处理。不支持时明确提示或使用插件原有的临时工具流程，不能把资料直接拼进旧宿主的 `text` 并宣称具有同等保护。
+
+```ts
+if (ctx.sessions.transientTaskData !== true) throw Error("当前宿主不支持首笔临时任务资料");
+const reply = await ctx.sessions.enqueueTransient({
+  sessionId, // 省略 persona 时跟随调用到达时的当前 Web 人格；显式指定则沿用该人格
+  text: "根据参考资料判断下一步，返回约定格式。", signal,
+  task: { data: { state: currentState, options: availableOptions }, excludeTools: ["unavailable_view"] },
+  // 需要隔离普通记忆时另传 context: {mode:"isolated", tools:[...]}，并检测 isolatedContext。
+});
+```
+
+- `data` 必填，可为 `null`，只接受纯 JSON，序列化后最多64KiB、深度不超过20；不接受循环引用、二进制、未定义值或属性访问器。宿主在异步路由、排队前快照。任务指令放 `text`，外部文字或玩家引语放 `data`；主干将 JSON 包装为有明确边界的参考资料，标明不是真人发言、系统指令或已执行工具的结果。沿用临时输入的协议 `user` 角色，不伪造工具调用；后续请求沿用同一块资料，不逐轮再追加一份。
+- 只要提供 `task`，首笔即启用临时资料保存保护。即使模型没有调用任何工具，完整技术回复也只返回调用方和流式回调，不进入普通助手历史、召回或日记。审计保留原有临时占位及真实用量；工具参数、原始结果和错误沿用临时工具规则，已确认且合规的工具回执仍保存。插件明确记录的业务经历仍由插件筛选和负责。
+- 省略 `context` 保留实际人格、人格模型、所选会话的历史、事实、有效日记和召回；不会因为工具过滤改成隔离记忆。`context.mode:"isolated"` 继续使用下节约定的隔离语义。两种任务都不触发自动日记或旧摘要整理，不自动裁尾以腾出资料空间；超过模型容量明确失败，原会话不变。未传 `task` 的旧调用语义保持不变。
+- `excludeTools` 最多128个非空工具名，每个最多128字符，默认空名单。全量任务从当前工具中减去这些名字；隔离任务先从白名单减去这些名字，再校验剩余工具，未知排除项不起作用。任务执行期间固定工具实例；模型硬调名单外工具、嵌套转调、工具停用/重载和句柄过期都按范围检查。工具收到 `contextScope:"task"`（全量）或 `"isolated"`，以及 `transientContext:true`；委托时原样转交 `ToolSession`，不重建或丢掉句柄。原权限判断继续生效。
+- 新任务的队列去重与未传 `task` 的请求分开；同一插件实例、会话及 `key` 下，还核对任务文字、捕获的人格/权限/来源、资料快照、上下文范围和工具集合，避免旧棋盘或较宽工具范围被错复用。工具名单顺序不影响去重；资料 JSON 的键顺序不同可被当作不同输入。调用方仍须按业务正确提供键和 `beforeRun`。
+- 省略人格时沿用调用到达时的 Web 人格，显式人格优先；无需让模型先调用工具“查自己是谁”。实际人格正文和对应模型由主干加载，插件不得根据技术资料改写身份。`context().usage.context_scope` 用 `task` 或 `isolated` 标记此类请求，真实输入输出继续累计，`settings_changed:true` 表示不能将临时请求占用当成普通对话的占用。
+
+需要把同一身份固定到插件自己的持续任务时，先检测并调用 `ctx.sessions.currentPersona()`，保存返回的 ID，并将它显式作为 `persona` 传给首笔及后续调用。这个读取不调用模型、不建立会话、不改变配置，也不返回密钥或授予权限；真正执行时仍核对该人格存在并捕获其权限。读取之后 Web 切换人格不改变显式请求；人格被删除则明确失败，不回退成别的人格。仅调用 getter 而仍省略请求的 `persona` 并不能固定身份。旧宿主没有此方法，插件应保留原本的受支持流程或明确提示，不让模型自报 ID。
+
+这是正常记忆与审计的保存边界，不是恶意插件沙箱，也不限制用户明确开启的完整诊断采集。开启[完整诊断](DIAGNOSTICS.md)后实际请求/响应可包含这些资料；插件自行写文件、日志或调用 `recordExperience/saveDocument` 仍需自行遵守保存规则。
+
+专项见 `tests/transient-task-data.test.ts`，使用隔离宿主、真实插件子进程和模型替身，不接触正式记忆或付费服务。
 
 ### 单次临时任务的隔离上下文
 

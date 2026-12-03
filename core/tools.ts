@@ -83,8 +83,14 @@ export class Tools {
     return { id, entries };
   }
   closeIsolatedContext(id: string) { this.isolatedContexts.delete(id); }
+  openTaskContext(sessionId: string, excludeTools: readonly string[]) {
+    const entries = new Map([...this.entries].filter(([name]) => !excludeTools.includes(name)));
+    const id = randomUUID();
+    this.isolatedContexts.set(id, { sessionId, entries });
+    return { id, entries };
+  }
   private withinContext(session: any, tool: any) {
-    if (session.contextScope !== "isolated") return true;
+    if (session.contextScope !== "isolated" && session.contextScope !== "task") return true;
     const scope = this.isolatedContexts.get(session.contextScopeId);
     return !!tool && !!scope && scope.sessionId === session.id && scope.entries.get(tool.name) === tool;
   }
