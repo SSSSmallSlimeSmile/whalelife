@@ -578,6 +578,31 @@ window.WHALELIFE_CATALOG = {
           "dependencies": {}
         }
       ]
+    },
+    {
+      "id": "voice-gsv",
+      "name": "嗓子 · GSV",
+      "version": "0.6.1",
+      "author": "SSSSmallSlimeSmile",
+      "description": "使用 GSV.CPP 合成中文语音，支持本地引擎、参考音和朗读。需按说明安装完整引擎并配置音色。",
+      "repository": "https://github.com/SSSSmallSlimeSmile/whalelife-plugin-voice-gsv",
+      "installation": "https://github.com/SSSSmallSlimeSmile/whalelife-plugin-voice-gsv/blob/935d585ce58b3c06ea25d109292048bc4e375fa8/README.md",
+      "feedback": "https://github.com/SSSSmallSlimeSmile/whalelife-plugin-voice-gsv/issues",
+      "dependencies": [],
+      "collected": "2026-12-04",
+      "stars": 0,
+      "verifiedReleases": [
+        {
+          "version": "0.6.1",
+          "hostRange": "0.1.6",
+          "platform": "win32",
+          "arch": "x64",
+          "assetUrl": "https://github.com/SSSSmallSlimeSmile/whalelife-plugin-voice-gsv/releases/download/v0.6.1/voice-gsv-0.6.1.wlpkg.gz",
+          "sizeBytes": 471061,
+          "sha256": "9eda30bfaeeb3fd815aae88fc86e4dbd193bb8e5ae28b78ee03e8d1ff8207dec",
+          "dependencies": {}
+        }
+      ]
     }
   ]
 };
