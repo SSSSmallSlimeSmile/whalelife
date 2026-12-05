@@ -9,6 +9,7 @@ import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { safeId } from "./memory.ts";
 import type { Logger } from "./logger.ts";
+import { storageFailureDetails } from "./storage-errors.ts";
 
 const runPattern = /^\d{17}_[a-f0-9]{32}$/;
 const hidden = "[已隐藏]";
@@ -37,7 +38,10 @@ export function diagnosticSnapshot(value: unknown, secrets: string[] = []): any 
     if (typeof item === "number") return Number.isFinite(item) ? item : String(item);
     if (item === undefined) return null;
     if (ArrayBuffer.isView(item) || item instanceof ArrayBuffer) return "[媒体省略]";
-    if (item instanceof Error) return { name: clean(item.name), message: clean(item.message) };
+    if (item instanceof Error) {
+      const storage = storageFailureDetails(item);
+      return { name: clean(item.name), message: clean(item.message), ...(storage ? { storage: visit(storage, depth + 1) } : {}) };
+    }
     if (typeof item !== "object") return "[不可序列化]";
     if (seen.has(item)) return "[循环引用]";
     seen.add(item);

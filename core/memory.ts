@@ -18,6 +18,7 @@ import { join, dirname, relative, resolve, sep, parse } from "node:path";
 import { createHash, randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import { outgoingMessage } from "./channel-history.ts";
+import { captureAtomicWriteFailure, storageErrorCode, storageFailureDetails } from "./storage-errors.ts";
 import type { Logger } from "./logger.ts";
 export const safeId = (id: string) => {
   if (typeof id !== "string" || !/^[a-zA-Z0-9_-]{1,100}$/.test(id))
@@ -52,25 +53,45 @@ export function indexSessionMeta(index: SessionIndex, id: string) {
   return value;
 }
 export async function atomic(file: string, data: string) {
-  const temp = file + "." + randomUUID() + ".tmp";
+  const temp = file + "." + randomUUID() + ".tmp", started = performance.now();
+  const retryDelays = [20, 40, 80, 160, 320, 640, 1000];
+  let handle: Awaited<ReturnType<typeof open>> | undefined, ownsTemp = false;
+  let phase: "write_temp" | "rename" = "write_temp", attempts = 1, retryWait = 0;
   try {
-    await writeFile(temp, data, { encoding: "utf8", flag: "wx", mode: 0o600 });
+    // Keep ownership separate from writing: a partial write is ours to clean,
+    // but an exclusive-open failure must never remove somebody else's file.
+    handle = await open(temp, "wx", 0o600);
+    ownsTemp = true;
+    await handle.writeFile(data, "utf8");
+    await handle.close();
+    handle = undefined;
+    phase = "rename";
     // Windows readers can briefly hold a handle without delete sharing. Keep the
     // old file and the complete temp intact while retrying the atomic replace.
-    for (let attempt = 0; ; attempt++) {
+    for (attempts = 1; ; attempts++) {
       try {
         await rename(temp, file);
-        break;
-      } catch (error: any) {
-        if (attempt >= 4 || !["EPERM", "EACCES", "EBUSY"].includes(error.code))
+        return; // Rename consumed our temp; no further filesystem work can fail.
+      } catch (error) {
+        if (attempts > retryDelays.length || !["EPERM", "EACCES", "EBUSY"].includes(storageErrorCode(error)))
           throw error;
-        await delay((attempt + 1) * 10);
+        const wait = retryDelays[attempts - 1];
+        retryWait += wait;
+        await delay(wait);
       }
     }
-  } finally {
-    await unlink(temp).catch((error: any) => {
-      if (error.code !== "ENOENT") throw error;
+  } catch (error) {
+    await handle?.close().catch(() => {});
+    let cleanupError: unknown;
+    if (ownsTemp) {
+      try { await unlink(temp); }
+      catch (cleanup) { if (storageErrorCode(cleanup) !== "ENOENT") cleanupError = cleanup; }
+    }
+    captureAtomicWriteFailure(error, {
+      file, phase, attempts, retry_wait_ms: retryWait,
+      elapsed_ms: Math.max(0, Math.round(performance.now() - started)), cleanupError,
     });
+    throw error;
   }
 }
 async function directory(path: string) {
@@ -365,7 +386,13 @@ export class Memory {
   }
   serial<T>(fn: () => Promise<T>): Promise<T> {
     const next = this.queue.then(fn);
-    this.queue = next.catch(() => {});
+    this.queue = next.catch((error) => {
+      const storage = storageFailureDetails(error);
+      if (storage) {
+        try { this.logger.warn("文件原子写入失败", { storage }); }
+        catch { /* A diagnostic failure must not stop later queued writes. */ }
+      }
+    });
     return next;
   }
   private async sessionIndex(): Promise<SessionIndex> {
