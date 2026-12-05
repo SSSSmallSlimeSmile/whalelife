@@ -229,6 +229,8 @@ key 为1–64个小写字母、数字、下划线或连字符，以字母开头�
 - 原始历史依然可能包含过时陈述；提示要求区分历史与现在，不会为了得到整齐答案而篡改原文。
 - 插件经历已可检索；日记批次读取有效对话原文，不自动把插件私有数据与所有业务经历送模型提炼。
 - 索引可以重建，不能将人工改 JSON 文件视为受支持的编辑接口。备份恢复会检查状态结构、长度和认知关系。
+- 文件原子替换遇到 `EPERM/EACCES/EBUSY` 时，只重试同一临时文件的 `rename`，最多8次尝试，退避等待合计最多2260ms（不含文件操作及调度耗时）；正常写入不等待。不删除旧目标、不降级直接覆盖、不重跑追加写入、模型、工具或整轮对话。最终失败保留旧目标，清理失败不覆盖原始错误。普通日志和执行档案增加操作阶段、目标模板及散列标识、错误码、尝试次数和耗时；这份结构化存储诊断不包含私人路径、正文或图片，原异常仍遵守既有日志及临时资料隔离规则。清理失败会标明可能残留的临时文件。
+- 原子性仅限单次文件替换。此前成功追加的原文或已经执行的动作不会撤销；持续权限/磁盘故障仍会明确失败，不能把未提交的新状态当作已保存，也不能据此自动重跑整轮。
 
 向量召回及上下文缓存业务尚未实现，也没有本轮新增的提供者注册接口。原文稳定ID、日记schema、固定来源版本及已有公开记忆/模型接口是后续可扩展的边界；实现这些业务时再明确插件契约，不把内部文件或主干私有对象当接入点。
 
@@ -255,6 +257,7 @@ key 为1–64个小写字母、数字、下划线或连字符，以字母开头�
 
 ```sh
 node --test tests/channel-outgoing-memory.test.ts
+node --test tests/atomic-write.test.ts tests/storage-retry-session.test.ts
 node --test tests/diary-context.test.ts tests/diary-engine.test.ts tests/diary-console.test.ts tests/diary-web.test.ts tests/model-capacity.test.ts
 node --test tests/cognition.test.ts tests/memory-engine.test.ts tests/memory-lifecycle.test.ts tests/memory-v2-integration.test.ts tests/memory-v2-resilience.test.ts tests/memory-v2-ui.test.ts tests/memory-v2-web.test.ts tests/temporal-memory-ui.test.ts
 node --test tests/memory-summary-recovery.test.ts tests/memory-summary-status.test.ts tests/memory-budget-settlement.test.ts tests/memory-generation.test.ts

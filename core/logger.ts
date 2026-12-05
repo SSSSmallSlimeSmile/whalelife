@@ -6,6 +6,7 @@ import { mkdirSync, appendFileSync, readdirSync, lstatSync, unlinkSync, renameSy
 import { join } from "node:path";
 import { EventEmitter } from "node:events";
 import { installLogOutputGuards, writeLogOutput } from "./log-output.ts";
+import { storageFailureDetails } from "./storage-errors.ts";
 
 const levels = ["debug", "info", "warn", "error"];
 const ownedLog = /^whalelife-(\d{4}-\d{2}-\d{2})(?:\.([1-9]\d*))?\.log$/;
@@ -81,7 +82,9 @@ export class Logger extends EventEmitter {
       try {
         encoded = " " + JSON.stringify(extra, (_key, value) => {
           if (typeof value === "bigint") return `${value}n`;
-          return value instanceof Error ? { message: value.message, stack: value.stack } : value;
+          if (!(value instanceof Error)) return value;
+          const storage = storageFailureDetails(value);
+          return { message: value.message, stack: value.stack, ...(storage ? { storage } : {}) };
         });
       } catch {
         encoded = " [Unserializable log data]";

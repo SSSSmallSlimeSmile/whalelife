@@ -5,6 +5,7 @@
 import { persona, personaIdentity } from "./persona.ts";
 import { conversationRows } from "./channel-history.ts";
 import { channelFailureReason } from "./channel-errors.ts";
+import { storageFailureDetails } from "./storage-errors.ts";
 import { thinkingToolHistory } from "./llm.ts";
 import { EmptyModelResponseError } from "./model-response-error.ts";
 import { requestsProtocolExample, ToolProtocolStream } from "./tool-protocol-stream.ts";
@@ -841,10 +842,14 @@ export class Sessions {
       executionStatus = "completed";
       return final;
     } catch (error: any) {
+      // Host-owned file diagnostics contain no message text, attachment or absolute path.
+      // Keep them even when the exception itself must be hidden for a private turn.
+      const storage = storageFailureDetails(error);
       const reportedError = channelPictures.length || route?.images?.length
         ? channelFailureReason(error, logger.secrets) : error;
-      diagnostics?.event("execution.error", { error: reportedError });
+      diagnostics?.event("execution.error", { error: reportedError, ...(storage ? { storage } : {}) });
       await execution?.write("error", { round: turn.round,
+        ...(storage ? { storage } : {}),
         error: turn.transient ? "含临时资料的执行失败，原始错误不落盘；请核对前序步骤和插件回执" : reportedError });
       throw error;
     } finally {
