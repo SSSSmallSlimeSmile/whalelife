@@ -99,7 +99,7 @@ window.WHALELIFE_CATALOG = {
     },
     {
       "id": "games",
-      "version": "0.1.11",
+      "version": "0.1.12",
       "name": "游戏平台",
       "author": "iinukami 和贡献者",
       "description": "邀请鲸鲸同桌游戏、聊天，保存和回看本地对局。",
@@ -110,7 +110,7 @@ window.WHALELIFE_CATALOG = {
     },
     {
       "id": "whale-bay-shops",
-      "version": "0.9.7",
+      "version": "0.9.8",
       "name": "鲸湾商街",
       "author": "iinukami 和贡献者",
       "description": "和鲸鲸沿海港街巷掷骰开店，买店扩建、连铺收租，也能聊聊这一局。",

@@ -864,6 +864,21 @@
       "requiredPlugins": [],
       "verifiedReleases": [
         {
+          "version": "0.1.12",
+          "hostRange": "0.1.8",
+          "platform": "win32",
+          "arch": "x64",
+          "dependencies": {},
+          "sourceCommit": "72bac82fe6479d5e9990f0da383eed044d959f39",
+          "delivery": "github-release",
+          "verification": "market/official-builds.md",
+          "assetUrl": "https://github.com/iinukami/whalelife-plugin-games/releases/download/v0.1.12/games-0.1.12-win32-x64.wlpkg.gz",
+          "sha256": "74e6eb118586629f6f0bd43819db30c3a404c4b8ab2a0d3a997d03d30934b07d",
+          "fileCount": 25,
+          "sizeBytes": 72616,
+          "inventorySha256": "74665eee8295540d02987dcdce797bf2f974236842e32e986e1b035ac3357f92"
+        },
+        {
           "version": "0.1.11",
           "hostRange": "0.1.8",
           "platform": "win32",
@@ -889,6 +904,23 @@
         "games"
       ],
       "verifiedReleases": [
+        {
+          "version": "0.9.8",
+          "hostRange": "0.1.8",
+          "platform": "win32",
+          "arch": "x64",
+          "dependencies": {
+            "games": "0.1.5"
+          },
+          "sourceCommit": "2f876b1a70bafdbe85c847865c7407eaa87e7af2",
+          "delivery": "github-release",
+          "verification": "market/official-builds.md",
+          "assetUrl": "https://github.com/iinukami/whalelife-plugin-whale-bay/releases/download/v0.9.8/whale-bay-shops-0.9.8-win32-x64.wlpkg.gz",
+          "sha256": "cbb6c6f93fbb7fb3d9fe299e3cedc863aeb71a4e4869676d70ae500a86ca73af",
+          "fileCount": 31,
+          "sizeBytes": 1877637,
+          "inventorySha256": "fa2043510f03a6bb8660c52d6d619d893203340df52f9bbaf2bb0a6ca7377f16"
+        },
         {
           "version": "0.9.7",
           "hostRange": "0.1.8",
