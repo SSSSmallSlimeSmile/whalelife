@@ -394,6 +394,44 @@ async function cacheAction(app, form, d, action) {
     update();
   }
 }
+function reasoningEffortState(d) {
+  let deepseek = false;
+  try { deepseek = new URL(d.base_url).hostname === "api.deepseek.com"; } catch {}
+  const levels = deepseek
+    ? [["low", "低"], ["high", "高"], ["max", "最高"]]
+    : [["minimal", "极低"], ["low", "低"], ["medium", "中"], ["high", "高"], ["xhigh", "更高"], ["max", "最高"]];
+  let value = "custom", note;
+  try {
+    const parameters = JSON.parse(d.parametersText || "{}");
+    if (!parameters || typeof parameters !== "object" || Array.isArray(parameters)) throw Error();
+    value = !Object.hasOwn(parameters, "reasoning_effort") ? ""
+      : levels.some(([level]) => level === parameters.reasoning_effort) ? parameters.reasoning_effort : "custom";
+    note = parameters.thinking?.type === "disabled"
+      ? "高级参数已关闭思考；调整等级不会自动开启思考。"
+      : value === "custom" ? "已有自定义等级，保持原值；主动选择其他等级才会替换。" : "";
+  } catch {
+    note = "高级请求参数不是有效的 JSON 对象，请先修正；原文已保留。";
+  }
+  return {
+    options: [["", "跟随服务默认"], ...levels.map(([level, label]) => [level, `${label}（${level}）`]),
+      ...(value === "custom" ? [["custom", "自定义（保留现有参数）"]] : [])]
+      .map(([level, label]) => `<option value="${level}" ${value === level ? "selected" : ""}>${label}</option>`).join(""),
+    note,
+  };
+}
+function renderReasoningEffort(d) {
+  if (d.type !== "chat" || d.protocol !== "openai-compatible") return "";
+  const state = reasoningEffortState(d);
+  return row("reasoningEffort", "思考等级", "控制模型的推理力度，较高等级可能增加耗时和 token。默认不指定等级，由服务决定；仅对支持 reasoning_effort 的接口生效，具体档位以服务文档为准。保存后生效。",
+    `<select id="setting-reasoningEffort" name="reasoningEffort" aria-describedby="reasoning-effort-note">${state.options}</select><p id="reasoning-effort-note" class="hint" role="status">${e(state.note)}</p>`);
+}
+function syncReasoningEffort(form, d) {
+  const select = form.querySelector("[name=reasoningEffort]");
+  if (!select) return;
+  const state = reasoningEffortState(d);
+  select.innerHTML = state.options;
+  form.querySelector("#reasoning-effort-note").textContent = state.note;
+}
 function renderEditor(app, d) {
   const embedding = d.type === "embedding";
   const supported = d.type === "chat" ? d.protocol === "openai-compatible"
@@ -432,6 +470,7 @@ function renderEditor(app, d) {
     ${row("timeout_seconds", "超时时间", "请求最长等待时间，单位：秒。", input(d, "timeout_seconds", 'type="number" required min="1" max="600" step="1"'))}
     ${row("proxy_url", "代理地址", "可选，仅用于此连接。支持 HTTP / HTTPS 代理。", input(d, "proxy_url", 'type="url" placeholder="http://127.0.0.1:7890"'))}
     <h3 class="model-section-heading">当前模型设置</h3>
+    ${renderReasoningEffort(d)}
     ${d.type === "chat" ? row("context_window", "模型上下文容量", "一次请求可容纳的总 token，不是单次输出上限。留空使用服务返回的容量；手动填写后优先采用手动值，保存后生效。", `<div class="dimension-input">${input(d, "context_window", 'type="number" min="1" max="10000000" step="1" placeholder="留空自动读取 / 手动填写"')}<button type="button" class="btn tonal" data-fetch-context ${d.protocol === "openai-compatible" && !d.capacityLoading ? "" : "disabled"}>${d.capacityLoading ? "读取中…" : "自动获取"}</button></div><p id="context-capacity-result" class="hint" role="status">${e(contextCapacityMessage(d))}</p>`) : ""}
     ${row("name", "当前模型名称", "用于使用配置中的模型选择；在上方列表切换要编辑的模型。", input(d, "name", 'required maxlength="200" placeholder="例如：百炼向量"'))}
     ${row("enabled", "启用", "允许使用这条模型配置。", `<label class="setting-toggle"><input id="setting-enabled" name="enabled" type="checkbox" ${d.enabled ? "checked" : ""}><span>启用此配置</span></label>`)}
@@ -704,6 +743,8 @@ export function bindModels(app) {
     .querySelector("[data-fetch-context]")
     ?.addEventListener("click", () => fetchContextCapacity(app, form, d));
   form.oninput = (event) => {
+    // A select emits input before change; leave its newly selected value intact.
+    if (event?.target?.name === "reasoningEffort") return;
     if (event?.target?.name === "compatibilityAssistant") {
       capture(form, d);
       d.compatibilityRun?.abort();
@@ -715,8 +756,27 @@ export function bindModels(app) {
       return;
     }
     markDirty(app, form, d);
+    if (["parametersText", "base_url"].includes(event?.target?.name)) syncReasoningEffort(form, d);
   };
   if (d.type === "chat" && d.protocol === "openai-compatible") {
+    const effort = form.querySelector("[name=reasoningEffort]");
+    if (effort) effort.onchange = () => {
+      const level = effort.value;
+      if (level === "custom") return;
+      capture(form, d);
+      try {
+        const parameters = JSON.parse(d.parametersText || "{}");
+        if (!parameters || typeof parameters !== "object" || Array.isArray(parameters)) throw Error();
+        if (level) parameters.reasoning_effort = level;
+        else delete parameters.reasoning_effort;
+        // The textarea remains the single source of truth for every save/probe.
+        form.querySelector("[name=parametersText]").value = JSON.stringify(parameters, null, 2);
+        markDirty(app, form, d);
+      } catch {
+        form.querySelector("#connection-error").textContent = "请先将高级请求参数修正为有效的 JSON 对象；原文未修改。";
+      }
+      syncReasoningEffort(form, d);
+    };
     form.querySelector("[data-ai-compatibility]")?.addEventListener("click", () => assistCompatibility(app, form, d));
     form.querySelector("[data-cancel-compatibility]")?.addEventListener("click", () => d.compatibilityRun?.abort());
     form.querySelector("[data-clear-compatibility]")?.addEventListener("click", () => {
