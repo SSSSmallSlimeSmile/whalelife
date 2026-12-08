@@ -96,6 +96,30 @@ window.WHALELIFE_CATALOG = {
       "installation": "https://github.com/iinukami/whalelife-plugin-computer/blob/main/README.md#开发检查与构建",
       "feedback": "https://github.com/iinukami/whalelife-plugin-computer/issues",
       "dependencies": []
+    },
+    {
+      "id": "games",
+      "version": "0.1.11",
+      "name": "游戏平台",
+      "author": "iinukami 和贡献者",
+      "description": "邀请鲸鲸同桌游戏、聊天，保存和回看本地对局。",
+      "repository": "https://github.com/iinukami/whalelife-plugin-games",
+      "installation": "https://github.com/iinukami/whalelife-plugin-games/blob/main/README.md",
+      "feedback": "https://github.com/iinukami/whalelife-plugin-games/issues",
+      "dependencies": []
+    },
+    {
+      "id": "whale-bay-shops",
+      "version": "0.9.7",
+      "name": "鲸湾商街",
+      "author": "iinukami 和贡献者",
+      "description": "和鲸鲸沿海港街巷掷骰开店，买店扩建、连铺收租，也能聊聊这一局。",
+      "repository": "https://github.com/iinukami/whalelife-plugin-whale-bay",
+      "installation": "https://github.com/iinukami/whalelife-plugin-whale-bay/blob/main/README.md",
+      "feedback": "https://github.com/iinukami/whalelife-plugin-whale-bay/issues",
+      "dependencies": [
+        "games"
+      ]
     }
   ],
   "community": [

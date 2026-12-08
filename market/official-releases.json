@@ -855,6 +855,58 @@
           "inventoryPath": "market/inventories/cfc4f3208c155a05f4d5e1b034d0e056f55a753b348960474281bb5ef8af66e0.json"
         }
       ]
+    },
+    {
+      "id": "games",
+      "name": "游戏平台",
+      "repository": "https://github.com/iinukami/whalelife-plugin-games",
+      "parentId": null,
+      "requiredPlugins": [],
+      "verifiedReleases": [
+        {
+          "version": "0.1.11",
+          "hostRange": "0.1.8",
+          "platform": "win32",
+          "arch": "x64",
+          "dependencies": {},
+          "sourceCommit": "45c7da00d9e9f7169e13ee44c5bdcccd3ab9019d",
+          "delivery": "github-release",
+          "verification": "market/official-builds.md",
+          "assetUrl": "https://github.com/iinukami/whalelife-plugin-games/releases/download/v0.1.11/games-0.1.11-win32-x64.wlpkg.gz",
+          "sha256": "5bd8ac5f376282c21e6098f41374ddb9ef834f581cee71ff16cb50149bc43ba5",
+          "fileCount": 25,
+          "sizeBytes": 71683,
+          "inventorySha256": "b00605eccb1ba64247bf15b7aadafb36ee4c652cf2434518072738117a56a369"
+        }
+      ]
+    },
+    {
+      "id": "whale-bay-shops",
+      "name": "鲸湾商街",
+      "repository": "https://github.com/iinukami/whalelife-plugin-whale-bay",
+      "parentId": "games",
+      "requiredPlugins": [
+        "games"
+      ],
+      "verifiedReleases": [
+        {
+          "version": "0.9.7",
+          "hostRange": "0.1.8",
+          "platform": "win32",
+          "arch": "x64",
+          "dependencies": {
+            "games": "0.1.5"
+          },
+          "sourceCommit": "4398cf8dcf958adb7995fc3087f177f7dedd0e43",
+          "delivery": "github-release",
+          "verification": "market/official-builds.md",
+          "assetUrl": "https://github.com/iinukami/whalelife-plugin-whale-bay/releases/download/v0.9.7/whale-bay-shops-0.9.7-win32-x64.wlpkg.gz",
+          "sha256": "5224ff9563ffb936c69c33f42287c2aab0033e17c142f795c45b8117d388295e",
+          "fileCount": 31,
+          "sizeBytes": 1876959,
+          "inventorySha256": "7f497faaf8884b824bb47f4e317c6c0dd16ea29211becfea8131185c31276e01"
+        }
+      ]
     }
   ]
 }
