@@ -196,7 +196,8 @@ export class LLM {
         privateImages,
       );
     } catch (error) {
-      this.logger.error("LLM 请求失败", { error: privateImages ? "渠道图片请求失败，原始错误不记录" : error, ms: Date.now() - start });
+      this.logger.error("LLM 请求失败", { error: privateImages ? "渠道图片请求失败，原始错误不记录"
+        : opts.privateTaskData === true ? "临时任务请求失败，原始错误不记录" : error, ms: Date.now() - start });
       throw error;
     }
   }

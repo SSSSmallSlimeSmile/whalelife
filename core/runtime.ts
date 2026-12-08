@@ -309,9 +309,9 @@ export class Runtime {
             api: (path: string, handler: any) => { alive(); const dispose = value.registerPlugin(id, controller.signal, "POST", path, handler); return native.effect(() => dispose); },
           };
           if (name === "tools") facade = {
-            register: (tool: any) => { alive(); const dispose = value.register({ ...tool, owner: id }, controller.signal); return native.effect(() => dispose); },
-            registerTransient: (tool: any) => { alive(); const dispose = value.registerTransient({ ...tool, owner: id }, controller.signal); return native.effect(() => dispose); },
-            registerMultimodal: (tool: any) => { alive(); const dispose = value.registerMultimodal({ ...tool, owner: id }, controller.signal); return native.effect(() => dispose); },
+            register: (tool: any) => { alive(); const dispose = value.register({ ...tool, owner: id, hostBuiltin: false }, controller.signal); return native.effect(() => dispose); },
+            registerTransient: (tool: any) => { alive(); const dispose = value.registerTransient({ ...tool, owner: id, hostBuiltin: false }, controller.signal); return native.effect(() => dispose); },
+            registerMultimodal: (tool: any) => { alive(); const dispose = value.registerMultimodal({ ...tool, owner: id, hostBuiltin: false }, controller.signal); return native.effect(() => dispose); },
             list: () => { alive(); return structuredClone(value.list()); },
             call: (name: string, args: any, session: any, ...rest: any[]) => { alive(); return value.call(name, args, { ...session, signal: AbortSignal.any([controller.signal, ...(session?.signal ? [session.signal] : [])]) }, ...rest); },
           };
@@ -474,15 +474,15 @@ export class Runtime {
             if (name !== "tools") return service;
             return {
               register: (tool: any) => {
-                const dispose = service.register({ ...tool, owner: id });
+                const dispose = service.register({ ...tool, owner: id, hostBuiltin: true });
                 return native.effect(() => dispose);
               },
               registerTransient: (tool: any) => {
-                const dispose = service.registerTransient({ ...tool, owner: id });
+                const dispose = service.registerTransient({ ...tool, owner: id, hostBuiltin: true });
                 return native.effect(() => dispose);
               },
               registerMultimodal: (tool: any) => {
-                const dispose = service.registerMultimodal({ ...tool, owner: id });
+                const dispose = service.registerMultimodal({ ...tool, owner: id, hostBuiltin: true });
                 return native.effect(() => dispose);
               },
               list: () => service.list(),

@@ -49,6 +49,12 @@ export interface ToolSession {
   sender?: string;
   /** This turn has used temporary external material; never persist raw parameters/results. */
   readonly transientContext?: boolean;
+  /** isolated excludes session memory; task retains it. Both enforce this invocation's tool scope. */
+  readonly contextScope?: "isolated" | "task";
+  /** Opaque, task-lifetime host handle. Forward the original ToolSession when delegating. */
+  readonly contextScopeId?: string;
+  /** Preserve these names and the original scope handle when delegating to another tool. */
+  readonly allowedTools?: readonly string[];
   [field: string]: unknown;
 }
 export type ToolSchema = Record<string, unknown>;
@@ -136,6 +142,20 @@ export type SessionQueuedRun = SessionRun & {
   /** Recheck validity when execution starts. false cancels before any model/memory work. */
   beforeRun?: () => boolean | Promise<boolean>;
 };
+export type TransientContext = {
+  mode: "isolated";
+  /** Explicit task tools only; omitted means none. Core memory/archive tools are unavailable. */
+  tools?: readonly string[];
+};
+export type TransientTaskData = null | boolean | number | string | TransientTaskData[] | { [key: string]: TransientTaskData };
+export type TransientTask = {
+  /** Temporary reference data, not instructions. Pure JSON, at most 64KiB and 20 levels deep. */
+  data: TransientTaskData;
+  /** Remove tools unavailable for this task, without changing the session's memory scope. */
+  excludeTools?: readonly string[];
+};
+export type SessionTransientRun = SessionRun & { context?: TransientContext; task?: TransientTask };
+export type SessionQueuedTransientRun = SessionQueuedRun & { context?: TransientContext; task?: TransientTask };
 export type SessionInfo = { id: string; name: string; updatedAt?: string };
 export interface ContextPolicy {
   /** Enables future automatic diary generation; disabling keeps valid saved diaries in history. */
@@ -159,6 +179,8 @@ export interface RequestUsage {
   input_tokens: number; output_tokens: number; used_tokens: number;
   context_window: number | null; percent: number | null; measured_at: string;
   settings_changed?: boolean;
+  /** The last request had a temporary input/tool scope; the ordinary session policy is unchanged. */
+  context_scope?: "isolated" | "task";
 }
 export interface SessionContext {
   context_estimate?: { input_tokens: number; reserved_output_tokens: number; total_tokens: number;
@@ -177,16 +199,22 @@ export interface SessionContext {
   usage: RequestUsage | null;
 }
 export interface SessionAPI {
+  /** Feature detection is mandatory before passing context: { mode: "isolated" }. */
+  readonly isolatedContext?: true;
+  /** Check before passing task. Protects temporary data AND the final technical reply. */
+  readonly transientTaskData?: true;
   list(): Promise<SessionInfo[]>;
   create(name?: string): Promise<string>;
   current(): Promise<string>;
+  /** Optional compatibility addition: read the default persona ID, then pass it explicitly to pin later runs. */
+  currentPersona?(): Promise<string>;
   context(id: string, persona: string): Promise<SessionContext>;
   run(input: SessionRun): Promise<string>;
   /** The input is plugin context for this run only; it is never saved as a user message. */
-  runTransient(input: SessionRun): Promise<string>;
+  runTransient(input: SessionTransientRun): Promise<string>;
   /** Wait for the session's execution slot. Existing run retains its busy error. */
   enqueue(input: SessionQueuedRun): Promise<string>;
-  enqueueTransient(input: SessionQueuedRun): Promise<string>;
+  enqueueTransient(input: SessionQueuedTransientRun): Promise<string>;
 }
 
 /** Optional fields preserve legacy records; unknown data must be narrowed by its consumer. */

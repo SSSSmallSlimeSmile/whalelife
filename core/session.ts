@@ -11,7 +11,9 @@ import { EmptyModelResponseError } from "./model-response-error.ts";
 import { requestsProtocolExample, ToolProtocolStream } from "./tool-protocol-stream.ts";
 import { promptText, toolContentMessage, TOOL_CONTENT_LIMITS } from "./tool-content.ts";
 import { channelImageParts, containsAttachedImageBytes, isUnsupportedChannelImage, safeChannelDescription, withPrivateChannelImages } from "./channel-images.ts";
-import type { ChannelImage, ChatMessage } from "./plugin-api.ts";
+import type { ChannelImage, ChatMessage, TransientContext } from "./plugin-api.ts";
+import { transientContext } from "./session-isolation.ts";
+import { taskReference, type TransientTaskSnapshot } from "./session-task.ts";
 import { timezone, timeContext, timeLabel, messageTime, summaryTime, TIME_GUIDANCE } from "./time.ts";
 import { safeId } from "./memory.ts";
 import { createHash, randomUUID } from "node:crypto";
@@ -119,7 +121,12 @@ export class Sessions {
     const rows = engine ? await engine.contextRows(id, storedRows) : storedRows;
     signal.throwIfAborted();
     const history = matchingHistory(rows, p.revision, policy.history_scope);
-    const last = rows.findLast((row: any) => row.role === "assistant" && !row.delivery_id);
+    // Scoped technical replies are excluded from memory, but their actual usage still belongs here.
+    // Select only usage metadata from these host placeholders; never return them to the context rows.
+    const visibleRows = new Set(rows.map((row: any) => row.id));
+    const last = storedRows.findLast((row: any) => row.role === "assistant" && !row.delivery_id &&
+      (visibleRows.has(row.id) || (row.transient === true && row.text === TRANSIENT_REPLY &&
+        (row.context_scope === "task" || row.context_scope === "isolated"))));
     const usage = last?.request_usage;
     const matches =
       usage &&
@@ -203,6 +210,7 @@ export class Sessions {
               ? (usage.used_tokens / limit.tokens) * 100
               : null,
             settings_changed:
+              last.context_scope === "isolated" || last.context_scope === "task" ||
               JSON.stringify(last.context_policy) !== JSON.stringify(policy) ||
               (!!engine && last.memory_revision !== memoryRevision),
           }
@@ -256,9 +264,13 @@ export class Sessions {
     transient = false,
     queue?: QueuePolicy,
     input?: TurnInput,
+    context?: TransientContext,
+    task?: TransientTaskSnapshot,
   ) {
+    const isolated = transientContext(context, transient);
+    if (task && !transient) throw Error("临时任务资料仅支持临时执行");
     const captured = this.captureRoute(id, route);
-    return this.dispatch(id, captured.signal, () => this.runChat(id, text, onChunk, captured.signal!, onContext, expectedPersona, captured, transient, { transient: false }, input), queue);
+    return this.dispatch(id, captured.signal, () => this.runChat(id, text, onChunk, captured.signal!, onContext, expectedPersona, captured, transient, { transient: !!task }, input, isolated, task), queue);
   }
   /** Capture arrival metadata before any asynchronous routing or queue wait. */
   async outgoingIdentity(id: string, route: ChannelRoute) {
@@ -300,6 +312,8 @@ export class Sessions {
     transient = false,
     turn: ToolTurn = { transient: false },
     input?: TurnInput,
+    isolated?: TransientContext,
+    task?: TransientTaskSnapshot,
   ) {
     signal.throwIfAborted();
     if (this.memoryMaintenance) throw Error("记忆恢复中，请稍后重试");
@@ -319,6 +333,7 @@ export class Sessions {
       ...(transient ? {} : { trigger: text.slice(0, 160) }),
     });
     turn.execution = execution;
+    let toolScopeId: string | undefined;
     const diagnostics = this.services.diagnostics;
     // Only model-facing message objects receive image parts or an auxiliary description.
     const channelPictures: { message: ChatMessage; caption: string; id: string; images: ChannelImage[] }[] = [];
@@ -365,10 +380,12 @@ export class Sessions {
       };
       signal.throwIfAborted();
       const p = await persona(this.root, this.config, channel.persona);
+      const contextScope = isolated ? "isolated" as const : task ? "task" as const : undefined;
       this.identities.set(id, { persona_id: p.id, persona_name: p.name, persona_revision: p.revision, timezone: zone });
       const policy = contextPolicy(this.config.memory, meta?.context);
       await execution?.write("context", { persona: p.id, provider: p.provider.id, model: p.provider.model,
         model_id: p.provider.model_id || p.provider.model,
+        ...(contextScope ? { context_scope: contextScope } : {}),
         cache_layout_eligible: policy.memory_mode !== "legacy" && policy.history_enabled });
       if (expectedPersona && expectedPersona !== p.id)
         throw Error("当前人格已在其他窗口切换，请刷新后重试");
@@ -389,6 +406,7 @@ export class Sessions {
         persona_revision: p.revision,
         summary_id: summaryId,
         context_policy: policy,
+        ...(contextScope ? { context_scope: contextScope } : {}),
       };
       const session = {
         id,
@@ -396,13 +414,15 @@ export class Sessions {
         personaId: p.id,
         permission: channel.permission ?? p.permission,
         signal,
+        ...(contextScope ? { contextScope, allowedTools: [] as readonly string[], contextScopeId: undefined as string | undefined } : {}),
+        ...(task ? { transientContext: true } : {}),
       };
-      const storedHistory = (engine ? await engine.contextRows(id) : conversationRows(await memory.readSession(id))).filter(
+      const storedHistory = isolated ? [] : (engine ? await engine.contextRows(id) : conversationRows(await memory.readSession(id))).filter(
         (row: any) => row.type !== "channel_receipt",
       );
       // Adopt the newest previous all-persona checkpoint once; it must not be
       // reset or re-extracted merely because the active persona changes.
-      if (policy.memory_mode === "legacy" && policy.history_scope === "session") {
+      if (!isolated && !task && policy.memory_mode === "legacy" && policy.history_scope === "session") {
         const existing = engine
           ? await engine.summaryState(id, summaryId)
           : null;
@@ -437,7 +457,7 @@ export class Sessions {
         policy.history_scope,
       );
       const contextReset = storedHistory.length > 0 && !history.length;
-      if (contextReset && policy.memory_mode === "legacy") {
+      if (!task && contextReset && policy.memory_mode === "legacy") {
         await memory.writeSummary(summaryId, "", id);
         if (engine)
           await engine.summaryState(id, summaryId, { covered: 0, text: "" });
@@ -464,14 +484,14 @@ export class Sessions {
       if (!transient) await memory.appendEvent(userRow);
       const currentText = transient ? text : speakerText(speakerOf(userRow), text);
       const cfg = { ...this.config.memory, ...policy };
-      const allFacts = policy.include_facts ? [...new Set<string>(await memory.readFacts())] : [];
+      const allFacts = !isolated && policy.include_facts ? [...new Set<string>(await memory.readFacts())] : [];
       const facts = allFacts.slice(-(cfg.facts_max_lines ?? 100));
-      const local = engine ? await engine.localFacts(id) : { text: "" };
-      const legacy = policy.memory_mode === "legacy";
+      const local = engine && !isolated ? await engine.localFacts(id) : { text: "" };
+      const legacy = !isolated && policy.memory_mode === "legacy";
       let summary = policy.history_enabled && legacy
         ? Array.from(engine ? await engine.readSummary(id, summaryId) : await memory.readSummary(summaryId)).slice(0, 200).join("")
         : "";
-      const summaryOrigin = engine ? await engine.summaryState(id, summaryId) : {};
+      const summaryOrigin = engine && !isolated ? await engine.summaryState(id, summaryId) : {};
       const shortRows = policy.history_enabled ? (legacy ? memoryWindow(history, policy).short : history.filter((row: any) => row.type === "message")) : [];
       const shortKey = shortSummaryKey(summaryId);
       let short = legacy && policy.include_summary
@@ -479,19 +499,27 @@ export class Sessions {
         : { checkpoint: { covered: 0 }, text: "", remaining: shortRows };
       let shortSummary = short.text;
       const scope = policy.history_scope === "persona" ? "persona:" + p.revision : "session";
-      let diary = engine && !legacy ? await diaryContext(engine, id, scope, shortRows)
+      let diary = engine && !legacy && !isolated ? await diaryContext(engine, id, scope, shortRows)
         : { entries: [], remaining: shortRows, invalid: 0, paused: undefined };
-      const diaryApplied = !legacy && policy.history_enabled;
-      const diaryEnabled = !!policy.diary_enabled && policy.history_enabled;
+      const diaryApplied = !isolated && !legacy && policy.history_enabled;
+      const diaryEnabled = !isolated && !task && !!policy.diary_enabled && policy.history_enabled;
       let recent = (diaryApplied ? diary.remaining : short.remaining).map(historyEntry);
       const budget = cfg.budget_tokens ?? 6000;
-      const toolList = session.permission === "off" ? [] : tools.list();
+      // Pin registrations for this execution; reload must never substitute another handler.
+      const toolScope = isolated ? tools.openIsolatedContext(id, isolated.tools!.filter(name => !task?.excludeTools.includes(name)))
+        : task ? tools.openTaskContext(id, task.excludeTools) : undefined;
+      if (toolScope) {
+        session.contextScopeId = toolScopeId = toolScope.id;
+        session.allowedTools = Object.freeze([...toolScope.entries.keys()]);
+      }
+      const allowed: Map<string, any> | undefined = toolScope?.entries;
+      const toolList = session.permission === "off" ? [] : tools.list().filter((item: any) => !allowed || allowed.has(item.function.name));
       const historyReference = thinkingToolHistory(p.provider, toolList) ||
         (!legacy && recent.some((row: any) => !["user", "assistant"].includes(row.role)));
       // A time window can contain many messages. Count once and slice once, not N full serializations.
       const tail = (rows: any[], capacity: number, keep = 0) => historyTail(rows, capacity, estimateTokens, keep, zone, historyReference);
       const provisional = legacy ? tail(recent, budget).rows : recent;
-      const recalled = engine ? await engine.search(id, text, {
+      const recalled = engine && !isolated ? await engine.search(id, text, {
         persistTrace: !transient,
         exclude: [...provisional.map((x: any) => x.content), text, ...facts],
         revision: policy.history_scope === "persona" ? p.revision : undefined,
@@ -499,7 +527,7 @@ export class Sessions {
       }) : { items: [] };
       const snippets = recalledMaterial(recalled.items, zone);
       const materials = (compressed = shortSummary) => ({ persona: p, facts, origin: source.origin,
-        zone, engine: !!engine, local: local.text, snippets, overview: summary, overviewSource: summaryOrigin,
+        zone, engine: !!engine && !isolated, local: local.text, snippets, overview: summary, overviewSource: summaryOrigin,
         short: compressed, shortSource: short.checkpoint, diaries: diaryApplied ? diary.entries : [] });
       const timing = () => timeContext(zone, receivedAt, policy.history_enabled ? history : []);
       const limit = await this.modelLimit(p.provider, signal);
@@ -507,10 +535,12 @@ export class Sessions {
       const requestBudget = limit.tokens ? Math.max(1, limit.tokens - reserve) : Infinity;
       const stablePrefix = !legacy && (supportsContextPrefix(p.provider) ||
         (policy.history_enabled && p.provider.cache_prefix_optimized === true));
+      const temporaryInput = transient ? "【本轮插件临时输入，不是真人发言，不作为经历保存】\n来源：" +
+        JSON.stringify(source.origin) + "\n" + text + (task ? taskReference(task) : "") : "";
       const assemble = (rows = recent, compressed = shortSummary) => {
         const frame = contextFrame(materials(compressed), rows, historyReference, timing(), stablePrefix);
         frame.messages.push(transient
-          ? { role: "user", content: "【本轮插件临时输入，不是真人发言，不作为经历保存】\n来源：" + JSON.stringify(source.origin) + "\n" + text }
+          ? { role: "user", content: temporaryInput }
           : { role: "user", content: currentText });
         return frame;
       };
@@ -524,7 +554,7 @@ export class Sessions {
       const overBudget = () => recentTokens > capacity();
       let shortAttempted = false;
       // Short-term classification never changes because its prompt representation is compressed.
-      if (legacy && engine && policy.include_summary && policy.history_enabled && overBudget() && recent.length > 1 &&
+      if (!task && legacy && engine && policy.include_summary && policy.history_enabled && overBudget() && recent.length > 1 &&
           !(await shouldDeferShortToLong({ services: this.services, id, key: summaryId,
             provider: p.provider, limit: limit.tokens, signal, timezone: zone, rows: history, policy, revision: p.revision }))) {
         const probe = tail(recent, capacity("摘".repeat(200)), 1);
@@ -565,7 +595,7 @@ export class Sessions {
           }
         }
       }
-      if (legacy) {
+      if (legacy && !task) {
         // Compatibility only: new full/diary modes never silently trim stored dialogue.
         while (overBudget() && snippets.length) snippets.pop();
         const fitted = tail(recent, capacity());
@@ -575,14 +605,15 @@ export class Sessions {
         while (overBudget() && facts.length) facts.shift();
         if (overBudget()) shortSummary = "";
       }
-      if (!legacy && estimateTokens(promptText(assembled()) + JSON.stringify(toolList)) > requestBudget)
+      if ((!legacy || task) && estimateTokens(promptText(assembled()) + JSON.stringify(toolList)) > requestBudget)
         throw Error((memoryNotice ? memoryNotice + " " : "") + "当前上下文已达到模型容量，原文已保留。请在使用配置中选择新会话、调整模型容量或启用日记压缩；不会自动删减历史或切换会话。");
       const frame = assemble();
       const messages: any[] = frame.messages;
       if (route?.messageId) attachPictures(messages[messages.length - 1], route.messageId, route.images);
       if (diagnostics?.enabled) diagnostics.event("context.change", { operation: "assemble", source: "session",
-        description: "人格、事实、有效日记、召回与历史经当前策略组装；实际发送内容以 request.start.body 为准",
+        description: isolated ? "仅基础人格、当前任务输入和明确允许的工具；实际发送内容以 request.start.body 为准" : "人格、事实、有效日记、召回与历史经当前策略组装；实际发送内容以 request.start.body 为准",
         after: { materials: materials(), history: recent, input: text, transient,
+          ...(contextScope ? { context_scope: contextScope } : {}),
           history_scope: policy.history_scope, context_limit: limit.tokens, request_budget: Number.isFinite(requestBudget) ? requestBudget : null } });
       let final = "";
       let originalProtocolReply: string | undefined;
@@ -593,7 +624,7 @@ export class Sessions {
       const executedToolIds = new Set<string>();
       const mediaSignals: AbortSignal[] = [];
       let mediaImages = 0, mediaBytes = 0;
-      const memoryRevision = engine
+      const memoryRevision = engine && !isolated
         ? await engine.contextRevision(id)
         : undefined;
       // A real person's additions remain history even after transient tools.
@@ -666,6 +697,7 @@ export class Sessions {
             provider: p.provider, messages, tools: activeTools,
             onChunk: channelPictures.length ? undefined : stream?.push ?? onChunk, signal: requestSignal,
             ...(channelPictures.length && { privateChannelImages: true }),
+            ...(task && { privateTaskData: true }),
           }, this.services.toolOrder);
         } catch (error) {
           requestSignal.throwIfAborted();
@@ -698,6 +730,7 @@ export class Sessions {
         await execution?.write("model_result", { round: turn.round, elapsed_ms: Date.now() - modelStarted,
           usage: reply.usage, tool_calls: reply.toolCalls.length, final_reply: !reply.toolCalls.length });
         measured = requestUsage(reply.usage, p.provider, limit.tokens);
+        if (contextScope && measured) measured.context_scope = contextScope;
         if (engine) await engine.usage(id, "chat", reply.usage);
         requestSignal.throwIfAborted();
         if (!reply.toolCalls.length) {
@@ -735,7 +768,8 @@ export class Sessions {
         });
         diagnostics?.event("context.change", { operation: "append", source: "model_tool_calls", after: messages.at(-1) });
         // Protect the entire batch before any call can log parameters or fail.
-        if (reply.toolCalls.some((call: any) => tools.entries?.get(call.name)?.transientResult)) turn.transient = true;
+        if (reply.toolCalls.some((call: any) => (!allowed || (offeredNames.has(call.name) && allowed.has(call.name) &&
+            tools.entries?.get(call.name) === allowed.get(call.name))) && tools.entries?.get(call.name)?.transientResult)) turn.transient = true;
         const attachments = [];
         let superseded = false;
         for (const call of reply.toolCalls) {
@@ -752,6 +786,8 @@ export class Sessions {
             await execution?.write("tool_skipped", { round: turn.round, tool_call_id: call.id,
               tool: turn.transient && !toolOrigin ? "[未注册工具]" : call.name, reason: "user_input_appended" });
           } else try {
+            if (allowed && (!offeredNames.has(call.name) || !allowed.has(call.name) || tools.entries?.get(call.name) !== allowed.get(call.name)))
+              throw Error("工具不在本次隔离任务允许的范围内，或已被停用/重载");
             if (route?.describeImages) executedToolIds.add(call.id);
             const runTool = () => tools.call(
               call.name,
@@ -833,7 +869,7 @@ export class Sessions {
         memory_revision: memoryRevision,
         ...(memoryNotice ? { memory_notice: memoryNotice } : {}),
       });
-      if (legacy && engine && !shortAttempted) {
+      if (!task && legacy && engine && !shortAttempted) {
         const currentRows = (await engine.contextRows(id)).filter((row: any) => row.type === "message");
         await consolidateLong({ services: this.services, id, key: summaryId,
           provider: p.provider, limit: limit.tokens, signal, timezone: zone,
@@ -853,6 +889,7 @@ export class Sessions {
         error: turn.transient ? "含临时资料的执行失败，原始错误不落盘；请核对前序步骤和插件回执" : reportedError });
       throw error;
     } finally {
+      if (toolScopeId) tools.closeIsolatedContext(toolScopeId);
       this.identities.delete(id);
       input?.closeInput();
       diagnostics?.event("execution.end", { status: signal.aborted ? "cancelled" : executionStatus });
