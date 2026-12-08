@@ -55,6 +55,19 @@ test("四个反引号围栏能把三个反引号的示例整段包住", async ()
   assert.doesNotMatch(html, /<strong>/);
 });
 
+test("行内代码里的媒体标记保持字面量，正文里的照常成图", async () => {
+  const { renderRich } = await load();
+  const literal = renderRich("`[[img:memory/uploads/demo.png]]`");
+  assert.match(literal, /<code>\[\[img:memory\/uploads\/demo\.png\]\]<\/code>/);
+  assert.doesNotMatch(literal, /<img/);
+  const real = renderRich("看这张 [[img:memory/uploads/a.png]]");
+  assert.match(real, /<img class="msg-media"/);
+  const mixed = renderRich("`[[voice:x.wav]]` 和 [[voice:y.wav]]");
+  assert.match(mixed, /<code>\[\[voice:x\.wav\]\]<\/code>/);
+  assert.match(mixed, /<audio class="msg-audio"/);
+});
+
+
 test("重画消息列表时保留「查看模型原文」的展开状态", async () => {
   const { detailsState, applyDetailsState } = await load();
   const state = detailsState(boxOf([messageOf(0, [{ open: false }]), messageOf(1, [{ open: true }])]));

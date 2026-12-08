@@ -63,7 +63,7 @@ export function pluginServices(config: any, modelConfig: ModelConfig, sessions: 
         return sessions.chat(id, input.text, input.onChunk ?? (() => {}), undefined, persona, resolved, transient,
           queued ? { wait: true, priority: input.priority, key: input.key, beforeRun: input.beforeRun,
             scope: task ? taskQueueScope : input.context ? isolatedQueueScope : queueScope } : undefined,
-          undefined, input.context, task);
+          undefined, undefined, input.context, task);
       };
       return {
         isolatedContext: true,

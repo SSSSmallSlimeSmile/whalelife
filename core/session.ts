@@ -35,6 +35,8 @@ import {
   requestUsage,
   memoryWindow,
 } from "./session-context.ts";
+/** 本轮图片总量上下限：超过 soft 降 detail，超过 total 直接拒。 */
+const IMAGE_LIMITS = Object.freeze({ softBytes: 8 * 1024 * 1024, totalBytes: 16 * 1024 * 1024 });
 export class Sessions {
   memoryMaintenance = false;
   blockedSessions = new Set<string>();
@@ -263,6 +265,7 @@ export class Sessions {
     route?: ChannelRoute,
     transient = false,
     queue?: QueuePolicy,
+    images?: { mimeType: string; data: Uint8Array }[],
     input?: TurnInput,
     context?: TransientContext,
     task?: TransientTaskSnapshot,
@@ -270,7 +273,7 @@ export class Sessions {
     const isolated = transientContext(context, transient);
     if (task && !transient) throw Error("临时任务资料仅支持临时执行");
     const captured = this.captureRoute(id, route);
-    return this.dispatch(id, captured.signal, () => this.runChat(id, text, onChunk, captured.signal!, onContext, expectedPersona, captured, transient, { transient: !!task }, input, isolated, task), queue);
+    return this.dispatch(id, captured.signal, () => this.runChat(id, text, onChunk, captured.signal!, onContext, expectedPersona, captured, transient, { transient: !!task }, input, images, isolated, task), queue);
   }
   /** Capture arrival metadata before any asynchronous routing or queue wait. */
   async outgoingIdentity(id: string, route: ChannelRoute) {
@@ -312,6 +315,7 @@ export class Sessions {
     transient = false,
     turn: ToolTurn = { transient: false },
     input?: TurnInput,
+    images?: { mimeType: string; data: Uint8Array }[],
     isolated?: TransientContext,
     task?: TransientTaskSnapshot,
   ) {
@@ -470,7 +474,11 @@ export class Sessions {
         revision: p.revision.slice(0, 12),
         contextReset,
       });
+      // appendEvent 不是原子的：JSONL 追加成功、随后的 index/session 元数据写失败也会抛。
+      // 用固定 id 才能在该情况下回读核对——「不确定」按已落库处理，宁可留孤儿图也不断链。
+      const userEventId = randomUUID();
       const userRow = {
+        id: userEventId,
         type: "message",
         ...source,
         ...(route?.senderProfile ? { senderProfile: route.senderProfile } : {}),
@@ -481,7 +489,25 @@ export class Sessions {
         ts: receivedAt,
         ...context,
       };
-      if (!transient) await memory.appendEvent(userRow);
+      if (!transient) {
+        try {
+          await memory.appendEvent(userRow);
+          // 落库之后再失败，历史里那行 [[img:]] 还指着图，外面不许擦。
+          input?.markPersisted(input.messageId);
+        } catch (error) {
+            // 回读本身也可能抛、可能给回非数组、行里可能带 null。判不清一律按「可能已落库」处理：
+            // 宁可留下没人引用的孤儿图，也不能让历史里那行 [[img:]] 指向不存在的文件。
+            let verdict: "kept" | "absent" | "unknown" = "unknown";
+            try {
+              const rows = await memory.readSession(id);
+              if (Array.isArray(rows) && rows.every((row) => row && typeof row === "object" && !Array.isArray(row))) {
+                verdict = rows.some((row) => row.id === userEventId) ? "kept" : "absent";
+              }
+            } catch { verdict = "unknown"; }
+            if (verdict !== "absent") input?.protectUploads();
+          throw error;
+        }
+      }
       const currentText = transient ? text : speakerText(speakerOf(userRow), text);
       const cfg = { ...this.config.memory, ...policy };
       const allFacts = !isolated && policy.include_facts ? [...new Set<string>(await memory.readFacts())] : [];
@@ -537,6 +563,11 @@ export class Sessions {
         (policy.history_enabled && p.provider.cache_prefix_optimized === true));
       const temporaryInput = transient ? "【本轮插件临时输入，不是真人发言，不作为经历保存】\n来源：" +
         JSON.stringify(source.origin) + "\n" + text + (task ? taskReference(task) : "") : "";
+      // 图片只在真正发请求时展开；估算与预算一路走占位文本，不会被 base64 撑爆。
+      const imageBytes = (images ?? []).reduce((sum, image) => sum + image.data.byteLength, 0);
+      if (imageBytes > IMAGE_LIMITS.totalBytes)
+        throw Error("本轮图片合计 " + (imageBytes / 1048576).toFixed(1) + "MiB，超过 16MiB 上限，请分几次发或先压缩");
+      const imageDetail: "auto" | "low" = imageBytes > IMAGE_LIMITS.softBytes ? "low" : "auto";
       const assemble = (rows = recent, compressed = shortSummary) => {
         const frame = contextFrame(materials(compressed), rows, historyReference, timing(), stablePrefix);
         frame.messages.push(transient
@@ -548,7 +579,7 @@ export class Sessions {
       const capacity = (compressed = shortSummary) => Math.min(
         budget - estimateTokens(summary + compressed + (summary ? originNote(summaryOrigin) + summaryTime(summaryOrigin, zone) : "") +
           (compressed ? originNote(short.checkpoint) + summaryTime(short.checkpoint, zone) : "") + facts.join("\n") + JSON.stringify(snippets)),
-        requestBudget - estimateTokens(JSON.stringify(assembled([], compressed)) + JSON.stringify(toolList)),
+        requestBudget - estimateTokens(promptText(assembled([], compressed)) + JSON.stringify(toolList)),
       );
       let recentTokens = tail(recent, Infinity).tokens;
       const overBudget = () => recentTokens > capacity();
@@ -610,6 +641,13 @@ export class Sessions {
       const frame = assemble();
       const messages: any[] = frame.messages;
       if (route?.messageId) attachPictures(messages[messages.length - 1], route.messageId, route.images);
+      // 网页本轮带进来的图：跟渠道图走同一条保护链，模型侧拿图、历史与工具档案只留占位。
+      else if (!transient && images?.length)
+        attachPictures(messages[messages.length - 1], "web-turn", images.map((image) => ({
+          type: "image" as const, mimeType: image.mimeType as ChannelImage["mimeType"],
+          data: Buffer.from(image.data.buffer, image.data.byteOffset, image.data.byteLength),
+          detail: imageDetail,
+        })));
       if (diagnostics?.enabled) diagnostics.event("context.change", { operation: "assemble", source: "session",
         description: isolated ? "仅基础人格、当前任务输入和明确允许的工具；实际发送内容以 request.start.body 为准" : "人格、事实、有效日记、召回与历史经当前策略组装；实际发送内容以 request.start.body 为准",
         after: { materials: materials(), history: recent, input: text, transient,

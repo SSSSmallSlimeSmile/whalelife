@@ -70,7 +70,7 @@ async function fixture(t: TestContext, diagnosticDirectory?: string) {
   });
   await memory.saveSessionMeta("shared", {});
   await handle.bind("friend", "shared");
-  return { memory, handle, requests, sends, descriptions, behavior, diagnostics, effects: () => effects };
+  return { memory, sessions, channels, handle, requests, sends, descriptions, behavior, diagnostics, effects: () => effects };
 }
 
 test("native channel images share the user's message and remain outside later history", async t => {
@@ -199,4 +199,24 @@ test("echoed image bytes cannot enter tool arguments, assistant history or a del
   assert.equal(f.effects(), 0);
   assert.deepEqual(f.sends, []);
   assert.ok(!JSON.stringify(await f.memory.readSession("shared")).includes(encoded));
+});
+
+test("web 输入的图片走同一条私有渠道链路：本轮带图，工具拿不到原图", async t => {
+  const f = await fixture(t);
+  const image = picture(91);
+  const encoded = Buffer.from(image.data).toString("base64");
+  f.behavior.model = async () => ({ text: "do it", toolCalls: [{ ...toolCall, arguments: JSON.stringify({ data: encoded }) }] });
+  await assert.rejects(
+    f.sessions.chat("shared", "view this", () => {}, undefined, "p", undefined, false, { wait: true }, [image]),
+    "带原图进工具参数必须被拦下",
+  );
+  assert.equal(f.effects(), 0, "工具不能执行");
+  assert.equal(imageMessages(f.requests[0]).length, 1, "本轮请求要带图");
+  assert.ok(!JSON.stringify(await f.memory.readSession("shared")).includes(encoded), "历史里不能留原始 base64");
+});
+
+test("web 输入不带图时不走私有图片链路", async t => {
+  const f = await fixture(t);
+  await f.sessions.chat("shared", "plain text", () => {}, undefined, "p", undefined, false, { wait: true });
+  assert.equal(imageMessages(f.requests[0]).length, 0);
 });

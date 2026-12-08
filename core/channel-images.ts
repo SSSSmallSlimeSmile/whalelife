@@ -38,9 +38,53 @@ export function containsChannelImageData(text: string, images: readonly ChannelI
   return /data:image\/[\w.+-]+;base64,/i.test(text) || containsAttachedImageBytes(text, images);
 }
 
+const JSON_UNESCAPES: Record<string, string> = { n: "\n", r: "\r", t: "\t", b: "\b", f: "\f", v: "\v", "0": "\0", '"': '"', "'": "'", "\\": "\\", "/": "/" };
+
+/** \u002b、\/ 这类 JSON 转义会把原样的 base64 打散；逐层还原后再比。 */
+function unescapeJsonLike(text: string): string {
+  return text.replace(/\\u\{([0-9a-fA-F]{1,6})\}|\\u([0-9a-fA-F]{4})|\\([\s\S])/g,
+    (whole: string, braced: string | undefined, hex: string | undefined, single: string | undefined) => {
+      const code = braced ?? hex;
+      if (code !== undefined) {
+        const value = parseInt(code, 16);
+        return value <= 0x10ffff ? String.fromCodePoint(value) : whole;
+      }
+      return JSON_UNESCAPES[single!] ?? whole;
+    });
+}
+
+/** 还原到不动点：一层一层追到转义彻底消失为止。 */
+const MAX_UNESCAPE_ROUNDS = 32;
+
+/**
+ * 不设“最多三层”这种猜测——设了就等于给对手留一层。
+ * 还到不动为止，只用一个够大的轮数当防炸闸；到上限还没停下来，
+ * 说明这段文本本身就是异常的，宁可按夹带处理，不当安全。
+ */
+function unescapeToFixpoint(text: string): { text: string; settled: boolean } {
+  let current = text;
+  for (let round = 0; round < MAX_UNESCAPE_ROUNDS; round += 1) {
+    if (!current.includes("\\")) return { text: current, settled: true };
+    const next = unescapeJsonLike(current);
+    if (next === current) return { text: current, settled: true };
+    current = next;
+  }
+  return { text: current, settled: false };
+}
+
 export function containsAttachedImageBytes(text: string, images: readonly ChannelImage[]): boolean {
-  return images.some(({ data }) => text.length >= 4 * Math.ceil(data.byteLength / 3) &&
-    text.includes(Buffer.from(data.buffer, data.byteOffset, data.byteLength).toString("base64")));
+  if (!text || !images.length) return false;
+  // 还原一次、所有图共用：几张图不再各扫一遍同一段长文本。
+  const { text: unescaped, settled } = unescapeToFixpoint(text);
+  const compact = unescaped.replace(/\s+/g, "");
+  for (const { data } of images) {
+    const needle = Buffer.from(data.buffer, data.byteOffset, data.byteLength).toString("base64");
+    if (text.includes(needle) || unescaped.includes(needle)) return true;
+    // 折行（\n、制表）会把 base64 切成几段，抹掉空白再比一次。
+    if (compact.length >= needle.length && compact.includes(needle)) return true;
+  }
+  // 还有还原不掉的转义层：判不清就不放行。这不是“证明夹带”，是保守一侧的取舍。
+  return !settled;
 }
 
 /** Prevent an ordinary tool from persisting a copy of the current channel attachment. */
