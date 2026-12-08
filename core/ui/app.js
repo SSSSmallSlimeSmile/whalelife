@@ -81,7 +81,7 @@ class ConsoleApp {
     // 一轮失败时那句「图放回哪了 / 别急着再发」必须挺过一次会话重同步：
     // syncSession 会拿服务端历史整份替换 messages，只挂在本地气泡里的说明活不过去。
     // 所以另存一份，历史铺完之后再贴到末尾。勘 2026-12-09
-    sessionNotice: null,
+    sessionNotice: {},
     logs: [],
     logFollow: true,
     chatBusy: false,
@@ -500,9 +500,8 @@ class ConsoleApp {
     this.state.messages = messageRows(page.items, page.positions);
 
     // 上一次失败留下的说明，历史里没有这条，铺完历史补回去。勘 2026-12-09
-    const notice = this.state.sessionNotice;
-    if (notice && notice.session === id)
-      this.state.messages.push({ role: "error", text: notice.text });
+    const notice = this.state.sessionNotice?.[id];
+    if (notice) this.state.messages.push({ role: "error", text: notice });
     // 一次就拉到头（会话不足一页）时前面确实一轮都没有，轮号从 1 起；
     // 还有更早的没拉，就先空着，等往前翻页时再数。（勘 2026-11-26）
     this.railPrefix = page.start === 0 ? 0 : undefined;
@@ -1300,7 +1299,14 @@ class ConsoleApp {
       if (data.type === "done" || data.type === "error") {
         this.turn = null;
         this.pendingNudge = null;
-        if (data.type === "done") this.pendingSend = null;
+        if (data.type === "done") {
+          const sent = this.pendingSend;
+          this.pendingSend = null;
+          // 这一轮成了，上一轮失败留下的说明不该还贴在末尾。按发出去的那个会话清，
+          // 不按此刻开着的那个——中途切走再切回来，不然会删错。勘 2026-12-09
+          const sid = sent?.session || this.state.session;
+          if (this.state.sessionNotice) delete this.state.sessionNotice[sid];
+        }
         if (data.type === "error") {
           const pending = this.pendingSend;
           this.pendingSend = null;
@@ -1352,7 +1358,7 @@ class ConsoleApp {
           // 这条本地气泡撑不过紧接着的会话重同步（历史整份替换）。
           // 另存一份，等新一版历史铺上来再贴回去，别让图的下落一闪就没。勘 2026-12-09
           if (notes)
-            this.state.sessionNotice = { session: this.state.session, text: data.error + notes };
+            (this.state.sessionNotice ||= {})[pending?.session || this.state.session] = data.error + notes;
           // toast 只有一条位置，后发的会盖掉前一条：图丢没丢、"已经送进去了"都得
           // 并进这同一条，否则等于没说。勘 2026-12-09
           this.toast(data.error + notes, true);
@@ -1459,7 +1465,7 @@ class ConsoleApp {
     }
     this.state.messages.push({ role: "user", text, images: images.map((image) => image.dataUrl) });
     // 记下这一条，服务端没接住时好把原文放回输入框
-    this.pendingSend = { text, images, index: this.state.messages.length - 1 };
+    this.pendingSend = { text, images, index: this.state.messages.length - 1, session: this.state.session };
     this.state.chatBusy = true;
     this.state.chatDraft = "";
     this.state.pendingImages = [];
