@@ -1317,8 +1317,10 @@ class ConsoleApp {
                 : "；图已放回输入框下面")
             : (lost > 0 ? `；${lost} 张图放不回输入框` : "");
           // 输入框里已经有字的话，"文字请从上面复制"这句就是废话，不提。
+          // 输入框里已经有字的话，"文字请从上面复制"这句就是废话；
+          // 纯图消息根本没有文字可复制，两种情况都不提。勘 2026-12-09
           const textNote =
-            data.entered && pending && !($("chat-input")?.value || "").trim()
+            data.entered && (pending?.text || "").trim() && !($("chat-input")?.value || "").trim()
               ? "；这条已经送进去了，别急着再发，文字请从上面那条气泡里复制"
               : "";
           if (!data.entered) {
@@ -1330,10 +1332,14 @@ class ConsoleApp {
               this.state.chatDraft = pending.text;
             }
           }
-          this.state.messages.push({ role: "error", text: data.error });
+          // 说明要写进这条气泡，不能只靠 toast：toast 只有一个位置，
+          // 后面待发区压缩完成时那句"一次最多发送 4 张图片"会把它整个盖掉，
+          // 图的下落就再也看不见了。气泡留在历史里，刷新也还在。勘 2026-12-09
+          const notes = textNote + imageNote;
+          this.state.messages.push({ role: "error", text: data.error + notes });
           // toast 只有一条位置，后发的会盖掉前一条：图丢没丢、"已经送进去了"都得
           // 并进这同一条，否则等于没说。勘 2026-12-09
-          this.toast(data.error + textNote + imageNote, true);
+          this.toast(data.error + notes, true);
         }
         this.state.chatBusy = false;
         this.reply = null;
