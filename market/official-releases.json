@@ -892,6 +892,21 @@
           "fileCount": 25,
           "sizeBytes": 71683,
           "inventorySha256": "b00605eccb1ba64247bf15b7aadafb36ee4c652cf2434518072738117a56a369"
+        },
+        {
+          "version": "0.1.11",
+          "hostRange": "0.1.8",
+          "platform": "win32",
+          "arch": "x64",
+          "dependencies": {},
+          "sourceCommit": "4f45b47ae3fa0f69a9aea54e6f0030a638198d95",
+          "delivery": "inventory",
+          "verification": "market/official-builds.md",
+          "sha256": "4970aac488bfa457524615d9566460e6153922f7c901230e7803044149ad8920",
+          "fileCount": 25,
+          "sizeBytes": 3723,
+          "recognitionOnly": true,
+          "inventoryPath": "market/inventories/4970aac488bfa457524615d9566460e6153922f7c901230e7803044149ad8920.json"
         }
       ]
     },
@@ -937,6 +952,23 @@
           "fileCount": 31,
           "sizeBytes": 1876959,
           "inventorySha256": "7f497faaf8884b824bb47f4e317c6c0dd16ea29211becfea8131185c31276e01"
+        },
+        {
+          "version": "0.9.7",
+          "hostRange": "0.1.8",
+          "platform": "win32",
+          "arch": "x64",
+          "dependencies": {
+            "games": "0.1.5"
+          },
+          "sourceCommit": "9236a160c2ef3b07150f35621a71c390cadbdd4f",
+          "delivery": "inventory",
+          "verification": "market/official-builds.md",
+          "sha256": "193667593772d5b41b3a3278c3a51ba6a8d906e8798f429d850372952affdfdd",
+          "fileCount": 31,
+          "sizeBytes": 4692,
+          "recognitionOnly": true,
+          "inventoryPath": "market/inventories/193667593772d5b41b3a3278c3a51ba6a8d906e8798f429d850372952affdfdd.json"
         }
       ]
     }
