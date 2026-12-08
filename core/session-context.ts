@@ -3,6 +3,7 @@
  * Additional terms under AGPLv3 Section 7: see LICENSE-ADDITIONAL.
  */
 import { modelUsageDetails } from "./model-usage.ts";
+import { isContextHistoryRow } from "./session-background.ts";
 export type ContextPolicy = {
   /** Automatic creation only; existing valid diaries remain part of history when disabled. */
   diary_enabled?: boolean;
@@ -77,7 +78,7 @@ export function validateContext(input: any): ContextPolicy {
 }
 /** Keep a chronological prefix cursor safe: undated/out-of-order recent rows form a barrier. */
 export function memoryWindow(rows: any[], policy: ContextPolicy, now = Date.now()) {
-  const messages = rows.filter((row) => row.type === "message");
+  const messages = rows.filter(isContextHistoryRow);
   const limit = Math.max(0, messages.length - policy.short_term_min_messages);
   const cutoff = now - policy.short_term_days * 86400000;
   let boundary = 0;
@@ -94,9 +95,13 @@ export function matchingHistory(rows: any[], revision: string, scope: string) {
   // session history, and must not cut off a known persona's contiguous history.
   rows = rows.filter(row => !(row.delivery_id && !row.persona_revision));
   let boundary = rows.length - 1;
-  while (boundary >= 0 && rows[boundary].persona_revision === revision)
+  while (boundary >= 0) {
+    const row = rows[boundary];
+    // A late receipt from another persona is background, not a persona switch.
+    if (row.type !== "plugin_context" && row.persona_revision !== revision) break;
     boundary--;
-  return rows.slice(boundary + 1);
+  }
+  return rows.slice(boundary + 1).filter(row => row.type !== "plugin_context" || row.persona_revision === revision);
 }
 export function requestUsage(raw: any, provider: any, limit: number | null) {
   const valid = (n: any) => Number.isSafeInteger(n) && n >= 0;

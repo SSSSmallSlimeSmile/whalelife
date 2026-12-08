@@ -71,6 +71,7 @@ export function pluginServices(config: any, modelConfig: ModelConfig, sessions: 
         async list() { check(); return Object.entries<any>(await memory.listSessionMeta()).filter(([, s]) => !s.deleted).map(([id, s]) => ({ id, name: s.name || id, updatedAt: s.updatedAt })); },
         create(name = "") { check(); return sessions.create(name, signal); },
         current() { check(); return sessions.current({}, signal); },
+        appendContext(input) { check(); return sessions.appendContext(owner, input, signal); },
         async currentPersona() {
           check();
           const persona = config.channels.web.persona;

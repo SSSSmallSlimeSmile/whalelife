@@ -406,8 +406,9 @@ export class MemoryEngine {
       history: s.history,
     };
   }
-  async contextRevision(id: string) {
+  async contextRevision(id: string, rows?: any[]) {
     const s = await this.state(id);
+    const background = (rows ?? await this.memory.readSession(id)).filter(row => row.type === "plugin_context");
     return hash(
       JSON.stringify([
         s.facts.revision,
@@ -418,6 +419,8 @@ export class MemoryEngine {
         Object.entries(s.summaries).map(([key, x]) => [key, x.text, x.mode, attribution(x)]),
         s.diaries, s.diary_failures,
         await this.memory.readFacts(),
+        // Existing sessions retain their exact revision until background is present.
+        ...(background.length ? [background] : []),
       ]),
     );
   }

@@ -157,6 +157,19 @@ export type TransientTask = {
 export type SessionTransientRun = SessionRun & { context?: TransientContext; task?: TransientTask };
 export type SessionQueuedTransientRun = SessionQueuedRun & { context?: TransientContext; task?: TransientTask };
 export type SessionInfo = { id: string; name: string; updatedAt?: string };
+/** One immutable, ordered batch of plugin background for an explicit session/persona. */
+export type SessionBackgroundInput = {
+  sessionId: string;
+  persona: string;
+  /** Stable within this plugin, session and persona. Same key with different data conflicts. */
+  key: string;
+  /** 1–128 nonblank parts, each at most 32,000 Unicode code points; total at most 1,000,000. */
+  parts: readonly string[];
+  author?: "persona" | "plugin";
+  origin?: OriginDetails;
+  occurred_at?: string;
+};
+export type SessionBackgroundReceipt = { id: string; recordIds: string[]; duplicate: boolean };
 export interface ContextPolicy {
   /** Enables future automatic diary generation; disabling keeps valid saved diaries in history. */
   diary_enabled?: boolean;
@@ -208,6 +221,8 @@ export interface SessionAPI {
   current(): Promise<string>;
   /** Optional compatibility addition: read the default persona ID, then pass it explicitly to pin later runs. */
   currentPersona?(): Promise<string>;
+  /** Optional: persist background without a model call or a user/assistant message. */
+  appendContext?(input: SessionBackgroundInput): Promise<SessionBackgroundReceipt>;
   context(id: string, persona: string): Promise<SessionContext>;
   run(input: SessionRun): Promise<string>;
   /** The input is plugin context for this run only; it is never saved as a user message. */

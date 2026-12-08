@@ -11,7 +11,8 @@ import { EmptyModelResponseError } from "./model-response-error.ts";
 import { requestsProtocolExample, ToolProtocolStream } from "./tool-protocol-stream.ts";
 import { promptText, toolContentMessage, TOOL_CONTENT_LIMITS } from "./tool-content.ts";
 import { channelImageParts, containsAttachedImageBytes, isUnsupportedChannelImage, safeChannelDescription, withPrivateChannelImages } from "./channel-images.ts";
-import type { ChannelImage, ChatMessage, TransientContext } from "./plugin-api.ts";
+import type { ChannelImage, ChatMessage, TransientContext, SessionBackgroundInput, SessionBackgroundReceipt } from "./plugin-api.ts";
+import { prepareSessionBackground, isContextHistoryRow } from "./session-background.ts";
 import { transientContext } from "./session-isolation.ts";
 import { taskReference, type TransientTaskSnapshot } from "./session-task.ts";
 import { timezone, timeContext, timeLabel, messageTime, summaryTime, TIME_GUIDANCE } from "./time.ts";
@@ -93,6 +94,23 @@ export class Sessions {
   async modelLimit(provider: any, signal?: AbortSignal) {
     return resolveModelContext({ provider, modelConfig: this.services.modelConfig, signal }, this.modelLimits);
   }
+  appendContext(owner: string, input: SessionBackgroundInput, externalSignal?: AbortSignal): Promise<SessionBackgroundReceipt> {
+    // Freeze ownership and content before waiting; never consult the active selection later.
+    const prepared = prepareSessionBackground(owner, input);
+    return this.operation(externalSignal, async signal => {
+      const check = () => {
+        signal.throwIfAborted();
+        if (this.memoryMaintenance || this.blockedSessions.has(prepared.sessionId))
+          throw Error("会话或记忆正在维护，请稍后重试");
+        if (!Object.hasOwn(this.config.personas ?? {}, prepared.persona)) throw Error("人格不存在");
+      };
+      check();
+      const identity = await personaIdentity(this.root, this.config, prepared.persona);
+      check();
+      // Use the storage queue, not the chat queue: a running tool can save without self-waiting.
+      return this.services.memory.appendContext(prepared, identity, check);
+    });
+  }
   private outputReserve(provider: any, legacy = false) {
     const configured = Number(provider.parameters?.max_completion_tokens ?? provider.parameters?.max_tokens);
     const value = Number.isSafeInteger(configured) && configured > 0 ? configured : 2048;
@@ -136,7 +154,7 @@ export class Sessions {
       usage.provider_id === p.provider.id;
     const legacy = policy.memory_mode === "legacy";
     const window = legacy ? memoryWindow(history, policy)
-      : { short: history.filter((row: any) => row.type === "message"), long: [] };
+      : { short: history.filter(isContextHistoryRow), long: [] };
     const summaryKey = "p_" + createHash("sha256")
       .update(policy.history_scope === "session" ? id + ":session" : id + ":" + p.revision)
       .digest("hex").slice(0, 40);
@@ -170,7 +188,7 @@ export class Sessions {
     const estimatedInput = estimateTokens(promptText(preview.messages) + JSON.stringify(toolList));
     const reservedOutput = this.outputReserve(p.provider, legacy);
     const memoryRevision = engine
-      ? await engine.contextRevision(id)
+      ? await engine.contextRevision(id, storedRows)
       : undefined;
     const status = {
       id,
@@ -186,8 +204,8 @@ export class Sessions {
         budget_remaining: Math.max(0, (state?.settings.daily_memory_tokens ?? 20000) -
           (state?.daily?.day === new Date().toISOString().slice(0, 10) ? state.daily.reserved : 0)) },
       memory_window: {
-        short_term_messages: window.short.length,
-        long_term_messages: window.long.length,
+        short_term_messages: window.short.filter((row: any) => row.type === "message").length,
+        long_term_messages: window.long.filter((row: any) => row.type === "message").length,
         short_summary_chars: Array.from(short.text).length,
         long_summary_chars: legacy ? Array.from(overview).length : Array.from(diaryApplied ? diary.entries.map(entry => entry.text).join("\n") : "").length,
       },
@@ -492,7 +510,7 @@ export class Sessions {
         ? Array.from(engine ? await engine.readSummary(id, summaryId) : await memory.readSummary(summaryId)).slice(0, 200).join("")
         : "";
       const summaryOrigin = engine && !isolated ? await engine.summaryState(id, summaryId) : {};
-      const shortRows = policy.history_enabled ? (legacy ? memoryWindow(history, policy).short : history.filter((row: any) => row.type === "message")) : [];
+      const shortRows = policy.history_enabled ? (legacy ? memoryWindow(history, policy).short : history.filter(isContextHistoryRow)) : [];
       const shortKey = shortSummaryKey(summaryId);
       let short = legacy && policy.include_summary
         ? await shortContext(engine, id, shortKey, shortRows)
@@ -625,7 +643,7 @@ export class Sessions {
       const mediaSignals: AbortSignal[] = [];
       let mediaImages = 0, mediaBytes = 0;
       const memoryRevision = engine && !isolated
-        ? await engine.contextRevision(id)
+        ? await engine.contextRevision(id, storedHistory)
         : undefined;
       // A real person's additions remain history even after transient tools.
       const inputRow = (message: TurnMessage) => ({ type: "message", ...source, ...context,
@@ -870,7 +888,7 @@ export class Sessions {
         ...(memoryNotice ? { memory_notice: memoryNotice } : {}),
       });
       if (!task && legacy && engine && !shortAttempted) {
-        const currentRows = (await engine.contextRows(id)).filter((row: any) => row.type === "message");
+        const currentRows = (await engine.contextRows(id)).filter(isContextHistoryRow);
         await consolidateLong({ services: this.services, id, key: summaryId,
           provider: p.provider, limit: limit.tokens, signal, timezone: zone,
           rows: matchingHistory(currentRows, p.revision, policy.history_scope), policy, revision: p.revision });

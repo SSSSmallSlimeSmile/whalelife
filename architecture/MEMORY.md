@@ -246,6 +246,7 @@ key 为1–64个小写字母、数字、下划线或连字符，以字母开头�
 | `core/session-context.ts` | 当前机制策略、容量比例及旧字段兼容 |
 | `core/channel-history.ts` | 已确认直接出站的助手历史及旧回执只读投影、稳定ID与去重 |
 | `core/context-material.ts` | 完整历史/日记材料组装与完整旧交流选材 |
+| `core/session-background.ts` | 静默插件背景的输入、归属、稳定键与分片校验 |
 | `core/model-context.ts` | 服务容量解析、手动优先及连接配置缓存隔离 |
 | `core/memory-diary.ts`、`core/memory-diary-state.ts` | 逐篇日记、固定来源版本、原子提交校验及失败暂停 |
 | `core/memory-lifecycle.ts` | 内部legacy短期/长期整理兼容 |
