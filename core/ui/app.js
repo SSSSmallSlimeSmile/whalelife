@@ -1305,17 +1305,23 @@ class ConsoleApp {
           const room = Math.max(0, 4 - this.state.pendingImages.length);
           const restored = recovered.slice(0, room);
           if (restored.length) {
-            this.state.pendingImages = this.state.pendingImages.concat(restored);
+            // 不能换成新数组：addImages 正在异步压缩时，拿引用判活会以为这份草稿
+            // 已经不是它的了，回来直接 return，那张图就静默没了。勘 2026-12-09
+            this.state.pendingImages.push(...restored);
             this.renderPendingImages();
           }
           const lost = recovered.length - restored.length;
           const imageNote = restored.length
-            ? (lost > 0 ? `，另有 ${lost} 张放不下` : "，图已放回输入框下面")
-            : (lost > 0 ? `，${lost} 张图放不回输入框` : "");
-          if (data.entered) {
-            if (pending && !($("chat-input")?.value || "").trim())
-              this.toast("这条已经送进去了，别急着再发；文字请从上面那条气泡里复制" + imageNote, true);
-          } else {
+            ? (lost > 0
+                ? `；${restored.length} 张图已放回输入框下面，另有 ${lost} 张放不下`
+                : "；图已放回输入框下面")
+            : (lost > 0 ? `；${lost} 张图放不回输入框` : "");
+          // 输入框里已经有字的话，"文字请从上面复制"这句就是废话，不提。
+          const textNote =
+            data.entered && pending && !($("chat-input")?.value || "").trim()
+              ? "；这条已经送进去了，别急着再发，文字请从上面那条气泡里复制"
+              : "";
+          if (!data.entered) {
             // 确认真没发出去：撤掉乐观上屏的气泡，把原文放回输入框，省得重打一遍
             if (pending && this.state.messages[pending.index]?.role === "user")
               this.state.messages.splice(pending.index, 1);
@@ -1325,7 +1331,9 @@ class ConsoleApp {
             }
           }
           this.state.messages.push({ role: "error", text: data.error });
-          this.toast(data.error, true);
+          // toast 只有一条位置，后发的会盖掉前一条：图丢没丢、"已经送进去了"都得
+          // 并进这同一条，否则等于没说。勘 2026-12-09
+          this.toast(data.error + textNote + imageNote, true);
         }
         this.state.chatBusy = false;
         this.reply = null;
