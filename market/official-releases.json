@@ -864,6 +864,21 @@
       "requiredPlugins": [],
       "verifiedReleases": [
         {
+          "version": "0.1.13",
+          "hostRange": "0.1.8",
+          "platform": "win32",
+          "arch": "x64",
+          "dependencies": {},
+          "sourceCommit": "d94b334bb0d6aad5f6325488e02b091b55fad48e",
+          "delivery": "github-release",
+          "verification": "market/official-builds.md",
+          "assetUrl": "https://github.com/iinukami/whalelife-plugin-games/releases/download/v0.1.13/games-0.1.13-win32-x64.wlpkg.gz",
+          "sha256": "e0f92a5e8642725a56b17f1fc54a127279867bf453e0ee1008cc90ac6b3c8c85",
+          "fileCount": 25,
+          "sizeBytes": 74151,
+          "inventorySha256": "be234f1fa50703057944015cff81132a28abee948856443dc0073d077cd58f52"
+        },
+        {
           "version": "0.1.12",
           "hostRange": "0.1.8",
           "platform": "win32",
@@ -920,6 +935,23 @@
       ],
       "verifiedReleases": [
         {
+          "version": "0.9.10",
+          "hostRange": "0.1.8",
+          "platform": "win32",
+          "arch": "x64",
+          "dependencies": {
+            "games": "0.1.5"
+          },
+          "sourceCommit": "9d6ed8248cf0bbf0c175169c09c786b4f52e478c",
+          "delivery": "github-release",
+          "verification": "market/official-builds.md",
+          "assetUrl": "https://github.com/iinukami/whalelife-plugin-whale-bay/releases/download/v0.9.10/whale-bay-shops-0.9.10-win32-x64.wlpkg.gz",
+          "sha256": "016557ccb67aa435008aa45de2a2538788636dcef3e1665575f9d517dfe01cd4",
+          "fileCount": 31,
+          "sizeBytes": 1878761,
+          "inventorySha256": "d9fd920494a970765b7fd26cbf04bd6e460b85f4db8a2cf69f35a06c601bd642"
+        },
+        {
           "version": "0.9.8",
           "hostRange": "0.1.8",
           "platform": "win32",
@@ -969,6 +1001,23 @@
           "sizeBytes": 4692,
           "recognitionOnly": true,
           "inventoryPath": "market/inventories/193667593772d5b41b3a3278c3a51ba6a8d906e8798f429d850372952affdfdd.json"
+        },
+        {
+          "version": "0.9.9",
+          "hostRange": "0.1.8",
+          "platform": "win32",
+          "arch": "x64",
+          "dependencies": {
+            "games": "0.1.5"
+          },
+          "sourceCommit": "223a7da08596716ce7afe8acc92fa42aaf1a30ec",
+          "delivery": "inventory",
+          "verification": "market/official-builds.md",
+          "sha256": "430bbec3ec9086b7705d0f2eb3cdc4665140aaff3649dd9f8d14bcc12792e8da",
+          "fileCount": 31,
+          "sizeBytes": 4692,
+          "recognitionOnly": true,
+          "inventoryPath": "market/inventories/430bbec3ec9086b7705d0f2eb3cdc4665140aaff3649dd9f8d14bcc12792e8da.json"
         }
       ]
     }
