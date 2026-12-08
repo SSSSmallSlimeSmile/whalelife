@@ -1299,18 +1299,22 @@ class ConsoleApp {
           // 图是另一回事：气泡里的 data URL 一刷新就没了，这一轮没进历史的话，
           // 服务端那几份上传文件也没人引着。所以只要有图就放回待发区，
           // 但绝不自动重发——要与不要，由人自己点。勘 2026-12-09
-          const restored = pending?.images?.length && !this.state.pendingImages.length
-            ? pending.images.slice()
-            : null;
-          if (restored) {
-            this.state.pendingImages = restored;
+          // 已有的草稿图不能被覆盖：把这一轮的图接到后面，总共最多 4 张。
+          // 接不下的至少说一声，不能静默丢。勘 2026-12-09
+          const recovered = pending?.images?.length ? pending.images.slice() : [];
+          const room = Math.max(0, 4 - this.state.pendingImages.length);
+          const restored = recovered.slice(0, room);
+          if (restored.length) {
+            this.state.pendingImages = this.state.pendingImages.concat(restored);
             this.renderPendingImages();
           }
+          const lost = recovered.length - restored.length;
+          const imageNote = restored.length
+            ? (lost > 0 ? `，另有 ${lost} 张放不下` : "，图已放回输入框下面")
+            : (lost > 0 ? `，${lost} 张图放不回输入框` : "");
           if (data.entered) {
             if (pending && !($("chat-input")?.value || "").trim())
-              this.toast(restored
-                ? "这条已经送进去了，别急着再发；文字请从上面那条气泡里复制，图已放回输入框下面"
-                : "这条已经送进去了，别急着再发；要重发请从上面那条气泡里复制", true);
+              this.toast("这条已经送进去了，别急着再发；文字请从上面那条气泡里复制" + imageNote, true);
           } else {
             // 确认真没发出去：撤掉乐观上屏的气泡，把原文放回输入框，省得重打一遍
             if (pending && this.state.messages[pending.index]?.role === "user")
@@ -1318,11 +1322,6 @@ class ConsoleApp {
             if (pending && !($("chat-input")?.value || "").trim()) {
               $("chat-input").value = pending.text;
               this.state.chatDraft = pending.text;
-            }
-            // 服务端明确没接住：连图片草稿一起放回来。已落库或结果不明的走 done / onclose，不自动重发。
-            if (pending?.images?.length && !this.state.pendingImages.length) {
-              this.state.pendingImages = pending.images.slice();
-              this.renderPendingImages();
             }
           }
           this.state.messages.push({ role: "error", text: data.error });
