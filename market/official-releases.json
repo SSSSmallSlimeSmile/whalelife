@@ -864,6 +864,21 @@
       "requiredPlugins": [],
       "verifiedReleases": [
         {
+          "version": "0.1.14",
+          "hostRange": "0.1.8",
+          "platform": "win32",
+          "arch": "x64",
+          "dependencies": {},
+          "sourceCommit": "9f9e73d4622edd6f1e2c6885cc6820320887918e",
+          "delivery": "github-release",
+          "verification": "market/official-builds.md",
+          "assetUrl": "https://github.com/iinukami/whalelife-plugin-games/releases/download/v0.1.14/games-0.1.14-win32-x64.wlpkg.gz",
+          "sha256": "778e1b39cf4e4b7638ba4a40aea3f16f2f3d215b22d08f96667c0fd1dfe5a5e7",
+          "fileCount": 26,
+          "sizeBytes": 75897,
+          "inventorySha256": "a6defcf85ef6bdd0879ad2ae13616dbeb7c2e79e9ee3cb6979ab61f152d541f8"
+        },
+        {
           "version": "0.1.13",
           "hostRange": "0.1.8",
           "platform": "win32",

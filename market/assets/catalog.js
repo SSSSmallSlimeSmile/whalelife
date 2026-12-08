@@ -99,7 +99,7 @@ window.WHALELIFE_CATALOG = {
     },
     {
       "id": "games",
-      "version": "0.1.13",
+      "version": "0.1.14",
       "name": "游戏平台",
       "author": "iinukami 和贡献者",
       "description": "邀请鲸鲸同桌游戏、聊天，保存和回看本地对局。",
