@@ -627,6 +627,31 @@ window.WHALELIFE_CATALOG = {
           "dependencies": {}
         }
       ]
+    },
+    {
+      "id": "ear",
+      "name": "耳朵",
+      "version": "0.1.15",
+      "author": "SSSSmallSlimeSmile",
+      "description": "通过麦克风按键听写并投递到选定会话。需准备 Python、SenseVoiceSmall 模型和麦克风；语音回读可选。",
+      "repository": "https://github.com/SSSSmallSlimeSmile/whalelife-plugin-ear",
+      "installation": "https://github.com/SSSSmallSlimeSmile/whalelife-plugin-ear/blob/aeb642d4a1e4bc4107c12f783dc2a29010921ab7/README.md",
+      "feedback": "https://github.com/SSSSmallSlimeSmile/whalelife-plugin-ear/issues",
+      "dependencies": [],
+      "collected": "2026-12-09",
+      "stars": 0,
+      "verifiedReleases": [
+        {
+          "version": "0.1.15",
+          "hostRange": "0.1.6",
+          "platform": "win32",
+          "arch": "x64",
+          "assetUrl": "https://github.com/SSSSmallSlimeSmile/whalelife-plugin-ear/releases/download/v0.1.15/ear-0.1.15.wlpkg.gz",
+          "sizeBytes": 49856,
+          "sha256": "ff553b70f858559f7e6fbb627357f7087d7596aa5d0e59a471aa314c82de06af",
+          "dependencies": {}
+        }
+      ]
     }
   ]
 };
