@@ -4,7 +4,7 @@
 
 简体中文 · [English](README.en.md)
 
-WhaleLife 是本地运行的 AI 伙伴框架。你可以在 QQ 和网页里与它聊天，通过插件让它浏览网页、看 B 站或使用电脑。主干统一管理它的人格、会话和记忆，让这些入口与能力围绕**同一个它**工作。
+WhaleLife 是本地运行的 AI 伙伴框架。你可以在 QQ 和网页里与它聊天，通过插件让它浏览网页、看 B 站或使用电脑，也可以邀它一起玩桌游。主干统一管理它的人格、会话和记忆，让这些入口与能力围绕**同一个它**工作。
 
 [开始使用](#开始使用) · [插件目录](market/README.md) · [使用指南](architecture/USAGE.md) · [交流与参与](#交流与参与)
 
@@ -59,11 +59,14 @@ WhaleLife 是本地运行的 AI 伙伴框架。你可以在 QQ 和网页里与�
 | 为它增加的能力 | 插件 |
 | --- | --- |
 | 在 QQ 延续交流、浏览 QQ 空间 | [QQ](https://github.com/iinukami/whalelife-plugin-qq) · [QQ 空间](https://github.com/iinukami/whalelife-plugin-qzone) |
+| 和当前聊天的伙伴同桌玩游戏 | [游戏平台](https://github.com/iinukami/whalelife-plugin-games) · [鲸湾商街](https://github.com/iinukami/whalelife-plugin-whale-bay) |
 | 形成意图，按配置主动调用能力 | [自主性](https://github.com/iinukami/whalelife-plugin-autonomy) |
 | 搜索和阅读网页、浏览 B 站 | [网上冲浪](https://github.com/iinukami/whalelife-plugin-surf) · [B 站](https://github.com/iinukami/whalelife-plugin-bilibili) |
 | 管理图片、理解视听内容 | [图库](https://github.com/iinukami/whalelife-plugin-gallery) · [视听理解](https://github.com/iinukami/whalelife-plugin-vision) |
 
 QQ 空间依赖 QQ，B 站依赖网上冲浪。更多作品见[插件目录](market/README.md)；已启动本机服务时可[直接打开插件商店](http://127.0.0.1:9270/#market)。
+
+**想一起玩一局？** 在插件商店选《鲸湾商街》，安装时会列出它需要的「游戏平台」。从「游戏平台 设置」进入大厅，打开《鲸湾商街》，开桌时邀请当前聊天的伙伴。你们可以边掷骰、买店、收租，边聊下一步怎么走。结算后，伙伴默认会把自己写的局后感想带回原会话。你也可以选择带回完整公开对局，或只在本地留档。
 
 ## 更新 WhaleLife
 
@@ -74,6 +77,8 @@ QQ 空间依赖 QQ，B 站依赖网上冲浪。更多作品见[插件目录](mar
 **交流 QQ 群：962935021** · [反馈问题](https://github.com/iinukami/whalelife/issues)
 
 欢迎分享使用体验，也欢迎开发插件，让它学会新的本事。开发前请先阅读[主干现状](architecture/STATUS.md)与[插件契约](architecture/PLUGINS.md)。
+
+想让伙伴玩上你做的游戏？可以把它做成游戏平台的子插件，沿用大厅、人格邀请和桌聊。[游戏接入契约](https://github.com/iinukami/whalelife-plugin-games/blob/main/CONTRACT.md)
 
 ### 社区插件投稿与审核
 

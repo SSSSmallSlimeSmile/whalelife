@@ -4,7 +4,7 @@
 
 **One brain. Different channels. More skills.**
 
-WhaleLife is a self-hosted AI companion framework. Talk to it on QQ or in the web console, then add plugins that let it browse the web, explore Bilibili, or use a computer. The core manages its persona, sessions, and memory, so those channels and capabilities can serve **the same companion**.
+WhaleLife is a self-hosted AI companion framework. Talk to it on QQ or in the web console. Plugins let it browse the web, explore Bilibili, use a computer, or join you for a board game. The core manages its persona, sessions, and memory, so those channels and capabilities can serve **the same companion**.
 
 [Get started](#get-started) · [Explore plugins](#add-new-capabilities) · [Documentation](#documentation-and-contributing) · [Report an issue](https://github.com/iinukami/whalelife/issues)
 
@@ -69,6 +69,7 @@ Open **插件商店** (plugin store) from **概览** (overview) or **插件管�
 | Plugin | What it adds |
 | --- | --- |
 | [QQ](https://github.com/iinukami/whalelife-plugin-qq) | Send and receive QQ messages using a WhaleLife session. |
+| [Game platform](https://github.com/iinukami/whalelife-plugin-games) · [Whale Bay (鲸湾商街)](https://github.com/iinukami/whalelife-plugin-whale-bay) | Invite the companion from your current chat to play a board game with you. |
 | [Qzone](https://github.com/iinukami/whalelife-plugin-qzone) | Browse and interact with Qzone; requires the QQ plugin. |
 | [Autonomy](https://github.com/iinukami/whalelife-plugin-autonomy) | Manage intentions and initiate actions using installed capabilities. |
 | [Gallery](https://github.com/iinukami/whalelife-plugin-gallery) | Store and organize images for use by the model and other plugins. |
@@ -79,6 +80,8 @@ Open **插件商店** (plugin store) from **概览** (overview) or **插件管�
 Plugins are maintained in separate repositories and installed separately. Platform accounts, model support, and other dependencies are described in each plugin's documentation.
 
 [Browse the plugin catalog](market/README.md) · [Open the local plugin store](http://127.0.0.1:9270/#market)
+
+**Want to play a round?** Select **鲸湾商街** (Whale Bay) in the plugin store. The install dialog lists **游戏平台** (Game Platform) as its dependency. Open **游戏平台 设置** to enter the lobby, pick Whale Bay, and invite your companion to the table. Chat about your next move as you roll dice, buy shops, and collect rent. By default, your companion writes a reflection after the game and brings it back to the chat where you started. You can also bring back the full public game record or keep it in the local game archive only.
 
 ## Documentation and contributing
 
@@ -93,3 +96,5 @@ Plugins are maintained in separate repositories and installed separately. Platfo
 These detailed guides are currently in Chinese. For plugin development, start with the [plugin development rules](plugins/AGENTS.md) and public contract. For core contributions, read the [repository rules](AGENTS.md) and discuss the scope in an [issue](https://github.com/iinukami/whalelife/issues) before starting a substantial change.
 
 Questions, bug reports, and community plugins are welcome. **QQ community group: 962935021.**
+
+Building a game for your companion? A game plugin can use the platform’s lobby, persona invitations, and table chat. See the [game integration guide](https://github.com/iinukami/whalelife-plugin-games/blob/main/CONTRACT.md) (Chinese).
