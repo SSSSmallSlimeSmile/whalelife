@@ -28,7 +28,7 @@ import { TRANSIENT_REPLY, type ToolTurn } from "./tool-retention.ts";
 import type { TurnInput, TurnMessage } from "./turn-input.ts";
 import { resolveModelContext } from "./model-context.ts";
 import { diaryContext, diaryRequestPlan, writeDiary } from "./memory-diary.ts";
-import { contextFrame, diaryPrefix, fittingDiaryPrefix, historyEntry, recalledMaterial, supportsContextPrefix } from "./context-material.ts";
+import { contextFrame, diaryPrefix, fittingDiaryPrefix, historyEntry, recalledMaterial, sessionContextLayout } from "./context-material.ts";
 import {
   contextPolicy,
   validateContext,
@@ -184,7 +184,7 @@ export class Sessions {
       diaries: diaryApplied ? diary.entries : [] };
     const previewRows = legacy ? historyTail(selected.map(historyEntry), policy.budget_tokens, estimateTokens, 0, zone, reference).rows : selected.map(historyEntry);
     const preview = contextFrame(materials, previewRows, reference,
-      timeContext(zone, new Date().toISOString(), policy.history_enabled ? history : []), !legacy && supportsContextPrefix(p.provider));
+      timeContext(zone, new Date().toISOString(), policy.history_enabled ? history : []), sessionContextLayout(p.provider, legacy, false));
     const estimatedInput = estimateTokens(promptText(preview.messages) + JSON.stringify(toolList));
     const reservedOutput = this.outputReserve(p.provider, legacy);
     const memoryRevision = engine
@@ -551,12 +551,11 @@ export class Sessions {
       const limit = await this.modelLimit(p.provider, signal);
       const reserve = this.outputReserve(p.provider, legacy);
       const requestBudget = limit.tokens ? Math.max(1, limit.tokens - reserve) : Infinity;
-      const stablePrefix = !legacy && (supportsContextPrefix(p.provider) ||
-        (policy.history_enabled && p.provider.cache_prefix_optimized === true));
+      const layout = sessionContextLayout(p.provider, legacy, policy.history_enabled);
       const temporaryInput = transient ? "【本轮插件临时输入，不是真人发言，不作为经历保存】\n来源：" +
         JSON.stringify(source.origin) + "\n" + text + (task ? taskReference(task) : "") : "";
       const assemble = (rows = recent, compressed = shortSummary) => {
-        const frame = contextFrame(materials(compressed), rows, historyReference, timing(), stablePrefix);
+        const frame = contextFrame(materials(compressed), rows, historyReference, timing(), layout);
         frame.messages.push(transient
           ? { role: "user", content: temporaryInput }
           : { role: "user", content: currentText });
@@ -772,7 +771,8 @@ export class Sessions {
           }
           break;
         }
-        if (historyReference && typeof reply.reasoning_content !== "string")
+        // Quoted history does not make Google's function-call signature a reasoning_content field.
+        if (historyReference && layout !== "gemini" && typeof reply.reasoning_content !== "string")
           throw Error("思考模式工具响应缺少 reasoning_content，未执行本次工具调用");
         messages.push({
           role: "assistant",
@@ -782,6 +782,7 @@ export class Sessions {
             id: c.id,
             type: "function",
             function: { name: c.name, arguments: c.arguments },
+            ...(layout === "gemini" && c.extra_content && { extra_content: c.extra_content }),
           })),
         });
         diagnostics?.event("context.change", { operation: "append", source: "model_tool_calls", after: messages.at(-1) });

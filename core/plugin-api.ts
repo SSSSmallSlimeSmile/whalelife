@@ -95,6 +95,7 @@ export interface ToolsAPI {
 export type ChatContentPart = { type: "text"; text: string } | {
   type: "image_url"; image_url: { url: string; detail?: "auto" | "low" | "high" };
 };
+type ToolProtocolExtras = { extra_content?: { google: { thought_signature: string } } };
 export interface ChatMessage {
   role: "system" | "user" | "assistant" | "tool";
   /** Content arrays are supported for user messages on compatible vision models. */
@@ -102,7 +103,7 @@ export interface ChatMessage {
   /** Provider protocol data, not user-visible content or a memory record. */
   reasoning_content?: string;
   tool_call_id?: string;
-  tool_calls?: { id: string; type: "function"; function: { name: string; arguments: string } }[];
+  tool_calls?: ({ id: string; type: "function"; function: { name: string; arguments: string } } & ToolProtocolExtras)[];
 }
 export interface ModelUsage {
   prompt_tokens?: number;
@@ -123,7 +124,7 @@ export interface ChatReply {
   reasoning_content?: string;
   /** Provider completion status, when supplied. "length" means output was truncated. */
   finish_reason?: string;
-  toolCalls: { id: string; name: string; arguments: string }[];
+  toolCalls: ({ id: string; name: string; arguments: string } & ToolProtocolExtras)[];
   usage?: ModelUsage;
 }
 export interface LLMAPI { chat(options: ChatOptions): Promise<ChatReply>; }

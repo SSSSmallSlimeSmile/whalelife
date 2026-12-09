@@ -284,6 +284,17 @@ function readModel(
   };
 }
 
+/** Scope Google-specific wire behavior to its own OpenAI-compatible Gemini endpoint. */
+export function isOfficialGemini(provider: any): boolean {
+  if ((provider?.protocol ?? "openai-compatible") !== "openai-compatible" ||
+      !/^(?:models\/)?gemini-/.test(provider?.model)) return false;
+  try {
+    const url = new URL(provider.base_url);
+    return url.origin === "https://generativelanguage.googleapis.com" && !url.username && !url.password &&
+      /^\/v1(?:beta)?\/openai\/?$/.test(url.pathname) && !url.search && !url.hash;
+  } catch { return false; }
+}
+
 /** Validation is descriptive: old invalid records remain visible, never silently moved. */
 export function modelConfigurationError(
   model: Pick<ModelDefinition, "type" | "reasoning_compatibility">,

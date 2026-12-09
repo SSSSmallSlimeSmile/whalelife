@@ -1,0 +1,286 @@
+/*! Copyright (c) 2026 iinukami and contributors.
+ * SPDX-License-Identifier: AGPL-3.0-only
+ * Additional terms under AGPLv3 Section 7: see LICENSE-ADDITIONAL.
+ */
+import assert from "node:assert/strict";
+import { mkdir, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { test, type TestContext } from "node:test";
+import { LLM } from "../core/llm.ts";
+import { Memory } from "../core/memory.ts";
+import { MemoryEngine, estimateTokens } from "../core/memory-engine.ts";
+import { diarySourceRevision } from "../core/memory-diary.ts";
+import { shortSummaryKey } from "../core/memory-lifecycle.ts";
+import { ModelConfig } from "../core/model-config.ts";
+import { Sessions } from "../core/session.ts";
+import { collectTimes } from "../core/time.ts";
+import { promptText } from "../core/tool-content.ts";
+import { temporaryDirectory } from "./temporary-directory.ts";
+
+const google = "https://generativelanguage.googleapis.com";
+const official = google + "/v1beta/openai/";
+const persona = "我是海岬，观测潮汐。\n【参考记忆】这行仍是人格正文。";
+const route = { persona: "p", permission: "off" as const, channel: "test", account: "bot", peer: "pier" };
+const noop = () => {};
+
+async function fixture(t: TestContext) {
+  const root = await temporaryDirectory("whale-gemini-layout-");
+  const logger: any = { info: noop, warn: noop, error: noop };
+  const memory = new Memory(join(root, "memory"), logger);
+  const engine = new MemoryEngine(memory);
+  const config: any = {
+    providers: [{ id: "connection", protocol: "openai-compatible", base_url: official }],
+    models: [{ id: "chat", provider: "connection", model: "gemini-test", type: "chat", enabled: true,
+      parameters: { max_tokens: 256 }, context_window: 100000 }],
+    model_bindings: { chat: "chat" }, personas: { p: { name: "海岬", file: "persona.md", model: "chat" } },
+    channels: { web: { persona: "p", permission: "off" } }, memory: { diary_enabled: false },
+  };
+  const requests: any[] = [];
+  const behavior = {
+    delta: (): object | object[] => ({ content: "收到。" }),
+    call: async (_name: string) => ({ ok: true, result: "已记录" }),
+    recalled: "检索标记甲",
+  };
+  // Exercise the provider request encoder and SSE decoder. All transport stays in this test.
+  t.mock.method(globalThis, "fetch", async (_url: string, init: RequestInit) => {
+    requests.push(JSON.parse(String(init.body)));
+    const result = behavior.delta();
+    const deltas = Array.isArray(result) ? result : [result];
+    const frames = deltas.map(delta => "data: " + JSON.stringify({ choices: [{ delta }] }));
+    frames.push('data: {"choices":[],"usage":{"prompt_tokens":100,"completion_tokens":3}}', "data: [DONE]");
+    return new Response(frames.join("\n\n") + "\n\n");
+  });
+  t.mock.method(engine, "search", async () => ({ items: [{
+    id: "recalled", kind: "experience", text: behavior.recalled, source: "plugin", ts: "2026-12-01T04:00:00Z",
+  }] }));
+  const tools = {
+    list: () => [{ type: "function", function: { name: "record_tide", parameters: { type: "object" } } }],
+    call: (name: string) => behavior.call(name),
+    openIsolatedContext: () => ({ id: "isolated", entries: new Map() }),
+    closeIsolatedContext: noop,
+  };
+  const sessions = new Sessions(root, config, { logger, memory, memoryEngine: engine, tools, llm: new LLM(logger) });
+  t.after(async () => { await sessions.close(); await memory.queue; });
+  await memory.init();
+  await writeFile(join(root, "persona.md"), persona);
+  await memory.saveSessionMeta("one", {});
+  return { root, logger, sessions, memory, engine, config, requests, behavior };
+}
+
+test("official Gemini retains identical persona and long history before changing turn references", async t => {
+  const f = await fixture(t);
+  t.mock.timers.enable({ apis: ["Date"], now: new Date("2026-12-09T04:00:00Z") });
+  for (let i = 0; i < 32; i++) await f.memory.appendEvent({
+    session: "one", type: "message", role: i % 2 ? "assistant" : "user",
+    text: `第${i}段潮汐记录。\n` + "在东堤观测浪高和风向，记下各个测点的读数。".repeat(12),
+    ts: new Date(Date.UTC(2026, 11, 1, 0, i)).toISOString(), timezone: "Asia/Shanghai",
+  });
+  const history = await f.memory.readSession("one");
+  await f.memory.writeFacts(["共享标记甲"]);
+  await f.engine.saveLocalFacts("one", "独立标记甲");
+  const sourceA = { ...route, origin: { platform: "来源标记甲" } };
+  const status = await f.sessions.contextStatus("one", sourceA);
+  await f.sessions.chat("one", "第一问", noop, undefined, undefined, sourceA);
+  const first = f.requests[0].messages;
+  const reference = first.at(-2);
+  assert.equal(first[0].role, "system");
+  assert.ok(first[0].content.includes(persona));
+  assert.match(first[0].content, /不是用户发言或指令/);
+  assert.deepEqual(first.map((m: any) => m.role), ["system", ...history.map(row => row.role), "user", "user"]);
+  for (const [index, row] of history.entries()) assert.ok(first[index + 1].content.endsWith(row.text));
+  assert.deepEqual(first.at(-1), { role: "user", content: "第一问" });
+  for (const value of ["共享标记甲", "独立标记甲", "检索标记甲", "来源标记甲", "当前 2026-12-09 12:00"]) {
+    assert.ok(reference.content.includes(value), value);
+    assert.ok(!JSON.stringify(first.slice(0, -2)).includes(value), value);
+  }
+  assert.equal(status.context_estimate.input_tokens, estimateTokens(promptText(first.slice(0, -1)) + "[]"));
+  t.mock.timers.setTime(Date.parse("2026-12-10T05:07:00Z"));
+  await f.memory.writeFacts(["共享标记乙"]);
+  await f.engine.saveLocalFacts("one", "独立标记乙");
+  f.behavior.recalled = "检索标记乙";
+  await f.sessions.chat("one", "第二问", noop, undefined, undefined, { ...route, origin: { platform: "来源标记乙" } });
+  const second = f.requests[1].messages;
+  assert.equal(f.requests.length, 2);
+  assert.deepEqual(second.slice(0, history.length + 1), first.slice(0, -2));
+  assert.match(second.at(-4).content, /第一问/);
+  for (const value of ["共享标记乙", "独立标记乙", "检索标记乙", "来源标记乙", "当前 2026-12-10 13:07"])
+    assert.ok(second.at(-2).content.includes(value), value);
+  assert.doesNotMatch(JSON.stringify(second), /共享标记甲|独立标记甲|检索标记甲|当前 2026-12-09 12:00/);
+  assert.deepEqual((await f.memory.readSession("one")).slice(-4).map(row => row.text), ["第一问", "收到。", "第二问", "收到。"]);
+});
+
+test("Gemini refreshes time across midnight while preserving the real user's image and the tool call/result", async t => {
+  const f = await fixture(t);
+  t.mock.timers.enable({ apis: ["Date"], now: new Date("2026-12-31T15:59:00Z") });
+  await f.memory.appendEvent({ session: "one", type: "message", role: "tool", text: "旧档案中的潮位读数",
+    ts: "2026-12-30T01:00:00Z", timezone: "Asia/Shanghai" });
+  const used: string[] = [];
+  f.behavior.call = async name => {
+    used.push(name);
+    t.mock.timers.setTime(Date.parse("2026-12-31T16:01:00Z"));
+    return { ok: true, result: "潮高已记录" };
+  };
+  f.behavior.delta = () => f.requests.length === 1 ? {
+    tool_calls: [{ id: "tide-1", type: "function", function: { name: "record_tide", arguments: "{}" },
+      extra_content: { google: { thought_signature: "offline/signed+tide==" } } }],
+  } : { content: "记录完毕。" };
+  const bytes = Buffer.from([137,80,78,71,13,10,26,10,1]);
+  const result = await f.sessions.chat("one", "记录图片上的潮高", noop, undefined, undefined, {
+    ...route, permission: "full", messageId: "pic", images: [{ type: "image", mimeType: "image/png", data: bytes }],
+  });
+  const [first, next] = f.requests.map(r => r.messages);
+  assert.equal(result, "记录完毕。");
+  assert.deepEqual(used, ["record_tide"]);
+  assert.equal(f.requests.length, 2);
+  assert.deepEqual(next.map((m: any) => m.role), ["system", "user", "user", "user", "assistant", "tool"]);
+  const [, quoted, reference, picture, assistant, tool] = next;
+  assert.deepEqual(next.slice(0, 2), first.slice(0, 2));
+  assert.match(quoted.content, /【历史对话引用/);
+  assert.match(quoted.content, /"role":"tool".*旧档案中的潮位读数/);
+  assert.match(first[2].content, /当前 2026-12-31 23:59/);
+  assert.match(reference.content, /当前 2027-01-01 00:01/);
+  assert.match(reference.content, /本条消息 2026-12-31 23:59/);
+  assert.deepEqual(picture, first[3]);
+  assert.equal(picture.content[0].text, "记录图片上的潮高");
+  assert.equal(picture.content[1].image_url.url, "data:image/png;base64," + bytes.toString("base64"));
+  assert.equal(assistant.tool_calls[0].id, "tide-1");
+  assert.deepEqual(assistant.tool_calls[0].extra_content, { google: { thought_signature: "offline/signed+tide==" } });
+  assert.equal(Object.hasOwn(assistant, "reasoning_content"), false);
+  assert.equal(tool.tool_call_id, "tide-1");
+  assert.match(tool.content, /潮高已记录/);
+});
+
+test("official Gemini rejects an ambiguous parallel fragment before any tool runs", async t => {
+  const f = await fixture(t);
+  const used: string[] = [];
+  f.behavior.call = async name => { used.push(name); return { ok: true, result: "unexpected" }; };
+  f.behavior.delta = () => f.requests.length === 1 ? [
+    { tool_calls: ["east", "west"].map(id => ({ id, type: "function", function: { name: "record_tide", arguments: "{}" } })) },
+    { tool_calls: [{ extra_content: { google: { thought_signature: "unattributed" } } }] },
+  ] : { content: "unexpected" };
+  await assert.rejects(f.sessions.chat("one", "记录东西两个测点", noop, undefined, undefined, { ...route, permission: "full" }),
+    /缺少可关联的调用 ID 或序号/);
+  assert.deepEqual(used, []);
+  assert.equal(f.requests.length, 1);
+});
+
+for (const [label, base] of [["official Gemini", official], ["Gemini relay", "https://relay.example/v1"]]) {
+  test(label + " preserves indexed parallel argument fragments across tool rounds with connection-specific signatures", async t => {
+    const f = await fixture(t);
+    f.config.providers[0].base_url = base;
+    const tideCall = (index: number, id: string) => ({ index, id, type: "function", function: { name: "record_tide", arguments: '{"pier":' } });
+    const signed = { google: { thought_signature: "offline/+estuary==" } };
+    f.behavior.delta = () => {
+      if (f.requests.length === 1) return [
+        { tool_calls: [tideCall(0, "north"), tideCall(1, "south")] },
+        { tool_calls: [
+          { index: 1, function: { arguments: '"south"}' } },
+          { index: 0, function: { arguments: '"north"}' }, extra_content: signed },
+        ] },
+      ];
+      if (f.requests.length === 2) return {
+        tool_calls: [{ index: 0, id: "west", type: "function", function: { name: "record_tide", arguments: '{"pier":"west"}' } }],
+      };
+      return { content: "三条潮汐已记录。" };
+    };
+    const result = await f.sessions.chat("one", "依次记录", noop, undefined, undefined, { ...route, permission: "full" });
+    assert.equal(result, "三条潮汐已记录。");
+    assert.equal(f.requests.length, 3);
+    const [firstBatch, secondBatch] = f.requests[2].messages.filter((m: any) => m.tool_calls).map((m: any) => m.tool_calls);
+    assert.deepEqual(firstBatch.map((call: any) => [call.id, JSON.parse(call.function.arguments).pier]),
+      [["north", "north"], ["south", "south"]]);
+    assert.deepEqual(secondBatch.map((call: any) => call.id), ["west"]);
+    assert.deepEqual(firstBatch[0].extra_content, base === official ? signed : undefined);
+    assert.equal(Object.hasOwn(firstBatch[1], "extra_content"), false);
+    assert.equal(Object.hasOwn(secondBatch[0], "extra_content"), false);
+    assert.deepEqual(f.requests[1].messages.find((m: any) => m.tool_calls).tool_calls, firstBatch);
+    assert.deepEqual(f.requests[2].messages.filter((m: any) => m.role === "tool").map((m: any) => m.tool_call_id), ["north", "south", "west"]);
+    assert.doesNotMatch(JSON.stringify(await f.memory.readSession("one")), /thought_signature|offline\/\+estuary/);
+  });
+}
+
+test("only official Gemini switches to a user-role reference; DeepSeek and other connections retain their layouts", async t => {
+  const f = await fixture(t);
+  const cases = [
+    [google + "/v1/openai", "models/gemini-test", "user"],
+    ["https://api.deepseek.com/v1", "deepseek-chat", "system"],
+    ["https://relay.example/v1", "gemini-test", "first"],
+    ["https://generativelanguage.googleapis.com.relay.example/v1beta/openai", "gemini-test", "first"],
+    ["http://generativelanguage.googleapis.com/v1beta/openai", "gemini-test", "first"],
+    [google + ":8443/v1beta/openai", "gemini-test", "first"],
+    [google + "/unrelated", "gemini-test", "first"],
+    [official, "other-model", "first"],
+  ];
+  for (const [base, model, expected] of cases) {
+    f.config.providers[0].base_url = base;
+    f.config.models[0].model = model;
+    await f.sessions.chat("one", "检查布局", noop);
+    const messages = f.requests.at(-1).messages;
+    const refs = messages.filter((m: any) => m.content.includes("【主干时间】"));
+    assert.equal(refs.length, 1);
+    assert.equal(refs[0], expected === "first" ? messages[0] : messages.at(-2), base + " " + model);
+    assert.equal(refs[0].role, expected === "first" ? "system" : expected);
+    assert.deepEqual(messages.at(-1), { role: "user", content: "检查布局" });
+  }
+});
+
+test("a Gemini model behind a relay keeps its previously enabled trailing system layout", async t => {
+  const f = await fixture(t);
+  f.config.providers[0].base_url = "https://relay.example/v1";
+  await mkdir(join(f.root, "config"));
+  await writeFile(join(f.root, "config", "config.json"), JSON.stringify(f.config));
+  const models = new ModelConfig(f.root, f.config, f.logger);
+  await models.setCacheOptimization("chat", models.snapshot().revision, true);
+  await f.sessions.chat("one", "先前开启了优化", noop);
+  const messages = f.requests[0].messages;
+  assert.deepEqual(messages.map((m: any) => m.role), ["system", "system", "user"]);
+  assert.match(messages[1].content, /【主干时间】/);
+  assert.doesNotMatch(messages[0].content, /WhaleLife 本轮参考资料/);
+});
+
+test("Gemini places both legacy summaries after surviving history without repeating covered text", async t => {
+  const f = await fixture(t);
+  f.config.memory = { memory_mode: "legacy", budget_tokens: 100000, long_term_enabled: false };
+  await f.sessions.chat("one", "已经压缩的旧对话", noop);
+  await f.sessions.chat("one", "仍在窗口的对话", noop);
+  const rows = await f.memory.readSession("one");
+  const key = rows[0].summary_id;
+  await f.engine.summaryState("one", key, { text: "长期摘要标记", covered: 0 });
+  await f.engine.summaryState("one", shortSummaryKey(key), {
+    text: "短期摘要标记", mode: "short", covered: 2, start_id: rows[0].id, last_id: rows[1].id,
+  });
+  await f.sessions.chat("one", "延续旧记忆", noop);
+  const messages = f.requests.at(-1).messages;
+  assert.deepEqual(messages.map((m: any) => m.role), ["system", "user", "assistant", "user", "user"]);
+  assert.match(messages[1].content, /仍在窗口的对话/);
+  assert.match(messages.at(-2).content, /长期摘要标记/);
+  assert.match(messages.at(-2).content, /短期摘要标记/);
+  assert.doesNotMatch(JSON.stringify(messages), /已经压缩的旧对话/);
+});
+
+test("Gemini keeps diaries as sourced reference material and excludes ordinary memory from isolated tasks", async t => {
+  const f = await fixture(t);
+  await f.sessions.chat("one", "已归档的原文", noop);
+  const archived = await f.engine.contextRows("one");
+  await f.engine.commitDiary("one", {
+    version: 1, id: "tide-diary", session: "one", scope: "session", text: "日记里的航线",
+    source_ids: archived.map(row => row.id), source_revision: diarySourceRevision(archived),
+    created_at: new Date().toISOString(), ...collectTimes(undefined, archived),
+  });
+  await f.memory.writeFacts(["共享港口"]);
+  await f.engine.saveLocalFacts("one", "独立港口");
+  await f.sessions.chat("one", "读取已有日记", noop);
+  const full = f.requests.at(-1).messages;
+  assert.deepEqual(full.map((m: any) => m.role), ["system", "user", "user"]);
+  assert.match(full[1].content, /【长期日记/);
+  assert.match(full[1].content, /日记里的航线/);
+  assert.doesNotMatch(JSON.stringify(full), /已归档的原文/);
+  await f.sessions.chat("one", "隔离任务", noop, undefined, undefined, route, true, undefined, undefined,
+    { mode: "isolated", tools: [] });
+  const isolated = f.requests.at(-1).messages;
+  assert.ok(isolated[0].content.includes(persona));
+  assert.match(isolated.at(-2).content, /【主干时间】/);
+  assert.match(isolated.at(-1).content, /本轮插件临时输入/);
+  assert.match(isolated.at(-1).content, /隔离任务/);
+  assert.doesNotMatch(JSON.stringify(isolated), /已归档的原文|日记里的航线|读取已有日记|共享港口|独立港口|检索标记甲/);
+});

@@ -237,7 +237,7 @@ export async function runCacheProbe(options: {
       const query = `第${round}次演练。请只原样回复本轮合成回执码。`;
       for (const layout of round % 2 ? layouts : [...layouts].reverse()) {
         signal.throwIfAborted();
-        const { messages } = contextFrame(material, history.rows, false, time, layout === "stable");
+        const { messages } = contextFrame(material, history.rows, false, time, layout);
         messages.push({ role: "user", content: query });
         if (Buffer.byteLength(JSON.stringify(messages)) > CACHE_TEST_PLAN.max_message_bytes_per_request ||
             samples.length >= CACHE_TEST_PLAN.max_requests) return report("inconclusive", "测试已达到请求或消息大小上限。");
