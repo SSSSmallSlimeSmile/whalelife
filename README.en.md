@@ -55,10 +55,10 @@ The default persona is **鲸鲸** (Jingjing). Use **人格配置** (persona sett
 2. After configuring DSH, start a new chat and send:
 
    ```text
-   Please install the WhaleLife core from https://github.com/iinukami/whalelife without plugins. If it isn't already running, start it in a terminal window I can see. Once you've checked that the local console is reachable, open it in my default browser and send me its URL in this chat.
+   Please install the WhaleLife core from https://github.com/iinukami/whalelife without plugins. If it isn't already running, start it in a terminal window I can see. Once you've checked that the local console is reachable, send me its URL in this chat.
    ```
 
-The console is the web page where you configure models and chat with your companion. You can reopen the link from DSH whenever WhaleLife is running.
+The console is the web page where you configure models and chat with your companion. On a desktop, WhaleLife opens it in your default browser when the service is ready. To open it yourself on future starts, turn off **启动时自动打开控制台** at the bottom of **概览** (overview). The link from DSH works whenever WhaleLife is running.
 
 ### Update an existing installation
 

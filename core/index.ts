@@ -28,6 +28,8 @@ import { pluginServices } from "./plugin-services.ts";
 import { ExecutionArchive, registerExecutionTools } from "./execution-archive.ts";
 import type { HostUpdates } from "./host-updates.ts";
 import { migrateStockLauncher } from "./host-launcher-migration.ts";
+import { consoleBrowserUrl, openConsoleBrowser } from "./console-browser.ts";
+import { watchConsoleStartup } from "./console-startup.ts";
 
 // Only a gated trial can persist the launcher, after all previously running plugins pass.
 class TrialRuntime extends Runtime {
@@ -205,6 +207,12 @@ async function initialize(
     runtime.events.emit("whalelife/ready", { at: new Date().toISOString() });
     logger.info("核心就绪");
   }
+  const finishConsoleStartup = watchConsoleStartup(root, hostStarting, async coldStart => {
+    const url = consoleBrowserUrl(web.server.address());
+    if (!url) return;
+    logger.info("本机控制台已就绪", { url });
+    if (coldStart && config.web?.open_browser_on_start !== false) await openConsoleBrowser(url);
+  }, error => logger.warn("控制台自动打开状态检查失败", { error }));
   let closing: Promise<void> | undefined;
   const close = () => {
     if (closing) return closing;
@@ -213,6 +221,7 @@ async function initialize(
     closing = new Promise<void>((resolve, reject) => { resolveClose = resolve; rejectClose = reject; });
     void (async () => {
       logger.info("WhaleLife 关闭");
+      await finishConsoleStartup?.();
       await runtime.finishManagement();
       runtime.events.emit("whalelife/shutdown", { at: new Date().toISOString() });
       // Let shutdown listeners receive the notification before their subscriptions are removed.

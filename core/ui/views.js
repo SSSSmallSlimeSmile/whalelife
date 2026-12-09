@@ -15,7 +15,7 @@ import {
 import { icon, whale } from "./icons.js";
 import { bindManagementIcons } from "./plugin-store.js";
 import { renderContextMeter } from "./context.js";
-import { hostUpdateContent } from "./host-updates.js";
+import { bindHostUpdate, hostUpdateContent } from "./host-updates.js";
 import { bindPluginUpdateCheck, checkPluginsButton, checkPluginsStatus } from "./plugin-updates.js";
 
 const typeIcon = (type) =>
@@ -97,7 +97,32 @@ export function renderOverview(app) {
    )
    .join(
      "",
-   )}<div class="hint" style="margin-top:22px">${icon("info")}<span>连接测试结果可在模型服务页面查看。使用配置只会切换之后发起的请求。</span></div></div></section></div>`;
+   )}<div class="hint" style="margin-top:22px">${icon("info")}<span>连接测试结果可在模型服务页面查看。使用配置只会切换之后发起的请求。</span></div></div></section></div>
+ <section class="panel startup-preference"><div class="panel-header"><h2>启动设置</h2></div>
+ <div class="panel-body"><label for="open-browser-on-start">启动时自动打开控制台</label>
+ <input id="open-browser-on-start" type="checkbox" role="switch" aria-describedby="open-browser-help" ${(app.pendingOpenBrowser ?? c.openBrowserOnStart) !== false ? "checked" : ""} ${app.pendingOpenBrowser !== undefined ? "disabled" : ""}>
+ <small id="open-browser-help">下次启动 WhaleLife 时，在运行它的电脑上用默认浏览器打开。</small></div></section>`;
+}
+export function bindOverview(app) {
+  bindHostUpdate(app);
+  const toggle = app.content.querySelector("#open-browser-on-start");
+  toggle.onchange = async () => {
+    app.pendingOpenBrowser = toggle.checked;
+    toggle.disabled = true;
+    try {
+      app.state.config = await api("/api/console/startup", { openBrowserOnStart: toggle.checked });
+      app.toast("启动设置已保存");
+    } catch (error) {
+      app.toast(error.message, true);
+    } finally {
+      delete app.pendingOpenBrowser;
+      const visible = app.content.querySelector("#open-browser-on-start");
+      if (visible) {
+        visible.checked = app.state.config.openBrowserOnStart !== false;
+        visible.disabled = false;
+      }
+    }
+  };
 }
 function formatBytes(bytes) {
   return bytes < 1024

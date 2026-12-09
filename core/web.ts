@@ -503,6 +503,10 @@ export async function startWeb(config: any, services: any, runtime: any) {
       }
       if (req.url === "/api/model-config" && req.method === "GET")
         return send(200, services.modelConfig.snapshot());
+      if (req.url === "/api/console/startup" && req.method === "POST") {
+        const input = await body(req, 1024);
+        return send(200, await services.modelConfig.setOpenBrowserOnStart(input?.openBrowserOnStart));
+      }
       if (pathname === "/api/cache-diagnostics" && req.method === "GET")
         return send(200, await cacheDiagnostics.check(memoryUrl.searchParams.get("model") ?? ""));
       if ((pathname === "/api/cache-diagnostics/test" || pathname === "/api/cache-diagnostics/apply") && req.method === "POST") {

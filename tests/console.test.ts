@@ -42,7 +42,7 @@ test("plugin management opens the store drawer and public catalog links still wo
     ["assets/whale.svg", "image/svg+xml"], ["catalog.json", "application/json"],
     ["official-releases.json", "application/json"],
   ]);
-  const ids = ["qq", "qzone", "autonomy", "gallery", "surf", "bilibili", "vision", "computer"];
+  const ids = ["qq", "qzone", "autonomy", "gallery", "surf", "bilibili", "vision", "computer", "games", "whale-bay-shops"];
   for (const [file, mime] of paths) {
     const asset = await fetch(new URL(file + "?cache=1", market));
     assert.equal(asset.status, 200, file);
@@ -168,6 +168,25 @@ test("console config API persists model selection, protects secrets and changes 
       /text\/css/,
     );
     let snapshot = await (await get("/api/model-config")).json();
+    assert.equal(snapshot.openBrowserOnStart, true);
+    const startup = "/api/console/startup";
+    assert.equal((await fetch(url + startup, { method: "POST", body: "{}" })).status, 401);
+    assert.equal((await post(startup, { openBrowserOnStart: "false" })).status, 400);
+    assert.equal((await fetch(url + startup, {
+      method: "POST", headers: { Cookie: cookie, Origin: "http://foreign.example" },
+      body: JSON.stringify({ openBrowserOnStart: false }),
+    })).status, 403);
+    for (const enabled of [false, true]) {
+      assert.equal((await (await post(startup, { openBrowserOnStart: enabled })).json()).openBrowserOnStart, enabled);
+      assert.equal((await (await get("/api/model-config")).json()).openBrowserOnStart, enabled);
+    }
+    const savedStartup = await post(startup, { openBrowserOnStart: false });
+    assert.equal(savedStartup.status, 200);
+    snapshot = await savedStartup.json();
+    assert.equal(snapshot.openBrowserOnStart, false);
+    assert.deepEqual(JSON.parse(await readFile(join(root, "config/config.json"), "utf8")), {
+      ...config, web: { ...config.web, open_browser_on_start: false },
+    });
     assert.ok(!JSON.stringify(snapshot).includes("private-fixture-secret"));
     const draft = () => ({
       revision: snapshot.revision,
@@ -415,6 +434,7 @@ test("console config API persists model selection, protects secrets and changes 
     await app.close();
     app = await boot(root);
     assert.equal(app.config.model_bindings.chat, "second");
+    assert.equal(app.config.web.open_browser_on_start, false);
     assert.equal(app.config.model_bindings.embedding, "vector");
     assert.equal(app.config.personas.whale.name, "验收人格");
     assert.equal(app.config.channels.web.persona, newPersonaId);

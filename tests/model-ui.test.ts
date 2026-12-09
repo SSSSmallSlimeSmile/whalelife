@@ -45,6 +45,37 @@ test("overview counts usable models and running extensions consistently with nav
   assert.equal(availableModels(config).length, 1);
 });
 
+test("overview saves the startup switch immediately and restores its value after a failed save", async t => {
+  const { renderOverview, bindOverview } = await import(new URL("../core/ui/views.js", import.meta.url).href);
+  const toggle = { checked: true, disabled: false, onchange: async () => {} };
+  const app = {
+    state: { config: { ...fixture(), openBrowserOnStart: true }, status: { memory: {}, plugins: [] } },
+    hostUpdate: {},
+    content: { querySelector: (key: string) => key === "#open-browser-on-start" ? toggle : {} },
+    toast() {},
+  };
+  const markup = renderOverview(app);
+  assert.match(markup, /id="open-browser-on-start"[^>]*checked/);
+  assert.ok(markup.indexOf("启动时自动打开控制台") > markup.indexOf("工作空间状态"));
+  t.mock.method(globalThis, "fetch", async (path: string, init: RequestInit) => {
+    assert.equal(path, "/api/console/startup");
+    assert.equal(init.method, "POST");
+    const { openBrowserOnStart } = JSON.parse(String(init.body));
+    return openBrowserOnStart
+      ? Response.json({ error: "保存失败" }, { status: 409 })
+      : Response.json({ ...app.state.config, openBrowserOnStart });
+  });
+  bindOverview(app);
+  toggle.checked = false;
+  await toggle.onchange();
+  assert.equal(app.state.config.openBrowserOnStart, false);
+  assert.doesNotMatch(renderOverview(app), /id="open-browser-on-start"[^>]*checked/);
+  toggle.checked = true;
+  await toggle.onchange();
+  assert.equal(toggle.checked, false);
+  assert.equal(toggle.disabled, false);
+});
+
 // Import the browser renderer without a DOM or network so these fixtures can
 // exercise the same filtering and escaping used by the actual settings page.
 const { visibleModels, templatesFor, renderModels, bindModels } = await import(

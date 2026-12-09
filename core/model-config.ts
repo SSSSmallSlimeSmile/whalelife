@@ -403,6 +403,7 @@ function normalize(config: any) {
     bindings,
     personas,
     activePersona: config.channels?.web?.persona,
+    openBrowserOnStart: config.web?.open_browser_on_start !== false,
     timezone: timezone(config.timezone),
   };
 }
@@ -497,6 +498,7 @@ export class ModelConfig {
   }
   private apply() {
     this.config.timezone = this.source.timezone;
+    if (this.config.web) this.config.web.open_browser_on_start = this.source.openBrowserOnStart;
     this.protectKeys(this.source.providers);
     this.config.providers = this.source.providers;
     this.config.models = this.source.models;
@@ -515,6 +517,7 @@ export class ModelConfig {
     }
     return {
       revision: this.revision,
+      openBrowserOnStart: this.source.openBrowserOnStart,
       timezone: this.source.timezone,
       providers: this.source.providers.map(
         ({ api_key, ...p }: ProviderConfig) => ({
@@ -577,6 +580,18 @@ export class ModelConfig {
   save(input: any) {
     if (Array.isArray(input?.providers)) this.protectKeys(input.providers);
     const task = this.queue.then(() => this.write(input));
+    this.queue = task.catch(() => {});
+    return task;
+  }
+  setOpenBrowserOnStart(enabled: unknown) {
+    if (typeof enabled !== "boolean") throw new ModelConfigError("启动时自动打开控制台须设为开启或关闭");
+    const task = this.queue.then(async () => {
+      const raw = await readFile(this.file, "utf8");
+      const disk = parseConfig(raw);
+      disk.web ??= {};
+      disk.web.open_browser_on_start = enabled;
+      return this.persist(disk, hash(raw), "控制台启动设置已保存");
+    });
     this.queue = task.catch(() => {});
     return task;
   }
@@ -842,7 +857,7 @@ export class ModelConfig {
     };
     return this.persist(next, expectedRevision);
   }
-  private async persist(next: any, expectedRevision: string) {
+  private async persist(next: any, expectedRevision: string, logMessage = "模型配置已保存") {
     const content = JSON.stringify(next, null, 2) + "\n";
     const temporary = `${this.file}.${randomUUID()}.tmp`;
     try {
@@ -866,7 +881,7 @@ export class ModelConfig {
     this.revision = hash(content);
     this.source = normalize(next);
     this.apply();
-    this.logger.info("模型配置已保存", {
+    this.logger.info(logMessage, {
       providers: this.source.providers.length,
       models: this.source.models.length,
     });

@@ -10,10 +10,11 @@ import { renderPersonas, bindPersonas } from "./personas.js";
 import { renderMemory, bindMemory, loadMemory } from "./memory.js";
 import { renderContextMeter } from "./context.js";
 import { renderStore, bindStore } from "./plugin-store.js";
-import { bindHostUpdate, resetHostUpdateSession } from "./host-updates.js";
+import { resetHostUpdateSession } from "./host-updates.js";
 import { extensionPage, extensionNavigation, extensionActiveKey, extensionSignature, updateExtensionContent } from "./extensions.js";
 import {
   renderOverview,
+  bindOverview,
   renderBindings,
   bindBindings,
   renderPlugins,
@@ -27,7 +28,7 @@ import {
 const pages = {
   memory: { name: "记忆管理", render: renderMemory, bind: bindMemory },
   personas: { name: "人格配置", render: renderPersonas, bind: bindPersonas },
-  overview: { name: "概览", render: renderOverview, bind: bindHostUpdate },
+  overview: { name: "概览", render: renderOverview, bind: bindOverview },
   models: { name: "模型服务", render: renderModels, bind: bindModels },
   bindings: { name: "使用配置", render: renderBindings, bind: bindBindings },
   chat: { name: "对话", render: renderChat, bind: bindChat },
