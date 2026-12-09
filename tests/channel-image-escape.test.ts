@@ -72,3 +72,18 @@ test("原始字节（Uint8Array）路径不受影响", () => {
   const other = { bytes: new Uint8Array([1, 2, 3]) };
   assert.equal(withPrivateChannelImages(() => echoesPrivateChannelImage(other), [image]), false);
 });
+test("base64 只算一次：多字段重复查同一批图，结果不变也不串", () => {
+  // 一图缓存住之后，别把第二张图的命中判成第一张的。勘 2026-12-10
+  const second: ChannelImage = { type: "image", mimeType: "image/png", detail: "auto",
+    data: Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==", "base64") };
+  const secondRaw = Buffer.from(second.data).toString("base64");
+  const fields = { a: "短", b: "更短一点", c: "无关说明" };
+  const hit = () => withPrivateChannelImages(() => echoesPrivateChannelImage({ ...fields, leak: raw }), [image, second]);
+  assert.equal(hit(), true);
+  assert.equal(hit(), true);
+  assert.equal(withPrivateChannelImages(() => echoesPrivateChannelImage(fields), [image, second]), false);
+  assert.equal(withPrivateChannelImages(
+    () => echoesPrivateChannelImage({ leak: secondRaw }), [image, second]), true);
+  assert.equal(withPrivateChannelImages(
+    () => echoesPrivateChannelImage({ leak: secondRaw }), [image]), false);
+});

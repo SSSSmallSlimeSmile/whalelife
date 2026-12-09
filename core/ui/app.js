@@ -1317,21 +1317,7 @@ class ConsoleApp {
           // 但绝不自动重发——要与不要，由人自己点。勘 2026-12-09
           // 已有的草稿图不能被覆盖：把这一轮的图接到后面，总共最多 4 张。
           // 接不下的至少说一声，不能静默丢。勘 2026-12-09
-          const recovered = pending?.images?.length ? pending.images.slice() : [];
-          const room = Math.max(0, 4 - this.state.pendingImages.length);
-          const restored = recovered.slice(0, room);
-          if (restored.length) {
-            // 不能换成新数组：addImages 正在异步压缩时，拿引用判活会以为这份草稿
-            // 已经不是它的了，回来直接 return，那张图就静默没了。勘 2026-12-09
-            this.state.pendingImages.push(...restored);
-            this.renderPendingImages();
-          }
-          const lost = recovered.length - restored.length;
-          const imageNote = restored.length
-            ? (lost > 0
-                ? `；${restored.length} 张图已放回输入框下面，另有 ${lost} 张放不下`
-                : "；图已放回输入框下面")
-            : (lost > 0 ? `；${lost} 张图放不回输入框` : "");
+          const imageNote = this.restoreImages(pending?.images);
           // 输入框里已经有字的话，"文字请从上面复制"这句就是废话，不提。
           // 输入框里已经有字的话，"文字请从上面复制"这句就是废话；
           // 纯图消息根本没有文字可复制，两种情况都不提。勘 2026-12-09
@@ -1374,10 +1360,14 @@ class ConsoleApp {
       if (generation !== this.generation) return;
       this.updateConnection();
       if (kind === "chat" && this.state.chatBusy) {
-        this.state.messages.push({
-          role: "error",
-          text: "连接已断开，本次回复可能尚未完成。重新连接后可刷新页面查看保存记录。",
-        });
+        // 断线那一轮的图同样没落库：气泡撑不过刷新，先接回待发区；
+        // 顺手清掉 pendingSend，别让下一次发送把它覆盖。勘 2026-12-10
+        const pending = this.pendingSend;
+        this.pendingSend = null;
+        const notes = this.restoreImages(pending?.images);
+        const text = "连接已断开，本次回复可能尚未完成。重新连接后可刷新页面查看保存记录。" + notes;
+        this.state.messages.push({ role: "error", text });
+        if (notes) (this.state.sessionNotice ||= {})[pending?.session || this.state.session] = text;
         this.state.chatBusy = false;
         this.reply = null;
         if (this.state.page === "chat") this.renderMessages();
@@ -1442,10 +1432,32 @@ class ConsoleApp {
     }
     if ($("new-session")) $("new-session").disabled = this.state.chatBusy || this.sessionChanging;
   }
+  /**
+   * 把一次没送出去的图接回待发区（最多 4 张），返回一句说明；放不下的也要说出来。
+   * 不换成新数组：addImages 正在异步压缩时，拿引用判活会以为那份草稿已经不是它的。
+   * 勘 2026-12-10
+   */
+  restoreImages(images) {
+    const recovered = images?.length ? images.slice() : [];
+    if (!recovered.length) return "";
+    const room = Math.max(0, 4 - this.state.pendingImages.length);
+    const restored = recovered.slice(0, room);
+    if (restored.length) {
+      this.state.pendingImages.push(...restored);
+      this.renderPendingImages();
+    }
+    const lost = recovered.length - restored.length;
+    if (!restored.length) return `；${lost} 张图放不回输入框`;
+    return lost > 0
+      ? `；${restored.length} 张图已放回输入框下面，另有 ${lost} 张放不下`
+      : "；图已放回输入框下面";
+  }
   sendMessage() {
     const text = ($("chat-input")?.value || "").trim();
     const images = (this.state.pendingImages || []).slice();
     if ((!text && !images.length) || !this.chatConnected || $("send").disabled) return;
+    // 图还在解码：这一发既等不到它，换空数组又会把它判死。勘 2026-12-10
+    if (this.imagesDecoding > 0) return this.toast("图片还在处理，转完再发", true);
     // 本轮还在跑：不排队、不新起一轮，直接并进当前回合让它中途改方向。
     if (this.state.chatBusy) {
       // 补充只走文本：中途插话别再自带一堆二进制。
@@ -1502,20 +1514,26 @@ class ConsoleApp {
     const current = () => pending === this.state.pendingImages && session === this.state.session;
     let failed = null;
     let skipped = false;
-    for (const file of usable) {
-      if (!current()) return;
-      if (pending.length >= 4) {
-        skipped = true;
-        break;
-      }
-      try {
-        const image = await shrinkImage(file);
+    this.imagesDecoding = (this.imagesDecoding || 0) + 1;
+    try {
+      for (const file of usable) {
         if (!current()) return;
-        if (pending.length < 4) pending.push(image);
-        else skipped = true;
-      } catch (error) {
-        failed = error;
+        if (pending.length >= 4) {
+          skipped = true;
+          break;
+        }
+        try {
+          const image = await shrinkImage(file);
+          if (!current()) return;
+          if (pending.length < 4) pending.push(image);
+          else skipped = true;
+        } catch (error) {
+          failed = error;
+        }
       }
+    } finally {
+      // return 也走这里：计数泄漏的话后面就一直发不出带图消息了。
+      this.imagesDecoding = Math.max(0, (this.imagesDecoding || 1) - 1);
     }
     // 不在浏览器拿不到图时去读宿主剪贴板：手机或另一台机器访问控制台时，
     // 读的是运行宿主的 Windows 剪贴板，不是用户正在粘贴的那张，所以这里只提示、不代取。

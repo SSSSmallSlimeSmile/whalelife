@@ -72,13 +72,28 @@ function unescapeToFixpoint(text: string): { text: string; settled: boolean } {
   return { text: current, settled: false };
 }
 
+/**
+ * base64 只算一次：同一次工具调用里几十个短字段都要查一遍，
+ * 每个字段都重新编码一遍几 MB 的图，主进程会被拖住。勘 2026-12-10
+ */
+const imageBase64Cache = new WeakMap<ChannelImage, string>();
+function imageBase64(image: ChannelImage): string {
+  let cached = imageBase64Cache.get(image);
+  if (cached === undefined) {
+    const { data } = image;
+    cached = Buffer.from(data.buffer, data.byteOffset, data.byteLength).toString("base64");
+    imageBase64Cache.set(image, cached);
+  }
+  return cached;
+}
+
 export function containsAttachedImageBytes(text: string, images: readonly ChannelImage[]): boolean {
   if (!text || !images.length) return false;
   // 还原一次、所有图共用：几张图不再各扫一遍同一段长文本。
   const { text: unescaped, settled } = unescapeToFixpoint(text);
   const compact = unescaped.replace(/\s+/g, "");
-  for (const { data } of images) {
-    const needle = Buffer.from(data.buffer, data.byteOffset, data.byteLength).toString("base64");
+  for (const image of images) {
+    const needle = imageBase64(image);
     if (text.includes(needle) || unescaped.includes(needle)) return true;
     // 折行（\n、制表）会把 base64 切成几段，抹掉空白再比一次。
     if (compact.length >= needle.length && compact.includes(needle)) return true;
