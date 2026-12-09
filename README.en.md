@@ -55,8 +55,10 @@ The default persona is **鲸鲸** (Jingjing). Use **人格配置** (persona sett
 2. After configuring DSH, start a new chat and send:
 
    ```text
-   Please install WhaleLife from https://github.com/iinukami/whalelife . Install only the core, without plugins. Then start it in the foreground and give me the local console URL.
+   Please install the WhaleLife core from https://github.com/iinukami/whalelife without plugins. If it isn't already running, start it in a terminal window I can see. Once you've checked that the local console is reachable, open it in my default browser and send me its URL in this chat.
    ```
+
+The console is the web page where you configure models and chat with your companion. You can reopen the link from DSH whenever WhaleLife is running.
 
 ### Update an existing installation
 
