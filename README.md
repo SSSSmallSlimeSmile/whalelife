@@ -6,7 +6,7 @@
 
 WhaleLife 是本地运行的 AI 伙伴框架。你可以在 QQ 和网页里与它聊天，通过插件让它浏览网页、看 B 站或使用电脑，也可以邀它一起玩桌游。主干统一管理它的人格、会话和记忆，让这些入口与能力围绕**同一个它**工作。
 
-[开始使用](#开始使用) · [插件目录](market/README.md) · [使用指南](architecture/USAGE.md) · [交流与参与](#交流与参与)
+[开始使用](#开始使用) · [插件目录](market/README.md) · [开发社区游戏](#开发社区游戏) · [使用指南](architecture/USAGE.md) · [交流与参与](#交流与参与)
 
 ![WhaleLife：同一个大脑，用人格、会话与记忆连接不同渠道和插件能力](architecture/assets/conversation-continuity.svg)
 
@@ -78,7 +78,13 @@ QQ 空间依赖 QQ，B 站依赖网上冲浪。更多作品见[插件目录](mar
 
 欢迎分享使用体验，也欢迎开发插件，让它学会新的本事。开发前请先阅读[主干现状](architecture/STATUS.md)与[插件契约](architecture/PLUGINS.md)。
 
-想让伙伴玩上你做的游戏？可以把它做成游戏平台的子插件，沿用大厅、人格邀请和桌聊。[游戏接入契约](https://github.com/iinukami/whalelife-plugin-games/blob/main/CONTRACT.md)
+### 开发社区游戏
+
+想在游戏大厅里加一款自己的游戏？在独立仓库把它做成 `games` 的子插件。你来定义每位玩家能看到什么、轮到谁、能做哪些动作，以及怎样判定胜负。游戏平台负责大厅、邀请当前聊天的伙伴入座、桌聊和局后记录。
+
+1. 按[游戏作者接入指南](https://github.com/iinukami/whalelife-plugin-games/blob/main/GAME-AUTHORS.md)跑通[拿石子示例](https://github.com/iinukami/whalelife-plugin-games/tree/main/examples/take-stones)。两名玩家轮流拿石子，拿到最后一颗的获胜。
+2. 换上自己的游戏 ID 和规则。在 `plugin.yaml` 声明 `depends: [games]`，通过 `registerGame` 注册游戏。接口细节见[游戏平台契约](https://github.com/iinukami/whalelife-plugin-games/blob/main/CONTRACT.md)。
+3. 想让别人从商店安装时，在自己的仓库发布游戏包，使用完整 ID `games/<游戏短ID>` 投稿，并注明实测的游戏平台版本。[社区打包与投稿指南](market/community-packages.md#作者打包)
 
 ### 社区插件投稿与审核
 

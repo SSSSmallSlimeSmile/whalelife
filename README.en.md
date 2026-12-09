@@ -6,7 +6,7 @@
 
 WhaleLife is a self-hosted AI companion framework. Talk to it on QQ or in the web console. Plugins let it browse the web, explore Bilibili, use a computer, or join you for a board game. The core manages its persona, sessions, and memory, so those channels and capabilities can serve **the same companion**.
 
-[Get started](#get-started) · [Explore plugins](#add-new-capabilities) · [Documentation](#documentation-and-contributing) · [Report an issue](https://github.com/iinukami/whalelife/issues)
+[Get started](#get-started) · [Explore plugins](#add-new-capabilities) · [Build a game](#build-a-community-game) · [Documentation](#documentation-and-contributing) · [Report an issue](https://github.com/iinukami/whalelife/issues)
 
 ## A different place to chat. The same companion.
 
@@ -97,4 +97,10 @@ These detailed guides are currently in Chinese. For plugin development, start wi
 
 Questions, bug reports, and community plugins are welcome. **QQ community group: 962935021.**
 
-Building a game for your companion? A game plugin can use the platform’s lobby, persona invitations, and table chat. See the [game integration guide](https://github.com/iinukami/whalelife-plugin-games/blob/main/CONTRACT.md) (Chinese).
+### Build a community game
+
+To add your game to the lobby, build it in its own repository as a child plugin of `games`. You decide what each player can see, whose turn it is, which moves are legal, and who wins. The platform handles the lobby, inviting the companion from your chat, table chat, and post-game records.
+
+1. Follow the [author guide](https://github.com/iinukami/whalelife-plugin-games/blob/main/GAME-AUTHORS.md) (Chinese) to run the [take-stones example](https://github.com/iinukami/whalelife-plugin-games/tree/main/examples/take-stones). Two players take turns removing stones. Whoever takes the last one wins.
+2. Give your game its own ID and rules. Declare `depends: [games]` in `plugin.yaml` and register the game through `registerGame`. See the [game platform contract](https://github.com/iinukami/whalelife-plugin-games/blob/main/CONTRACT.md) for the adapter interface.
+3. To list your game in the store, publish the game package in your repository. Submit it under its full ID, `games/<short-id>`, and include the platform version you tested. See [community packaging and submission](market/community-packages.md#作者打包) (Chinese).
