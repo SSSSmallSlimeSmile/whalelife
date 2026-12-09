@@ -83,7 +83,7 @@ QQ 空间依赖 QQ，B 站依赖网上冲浪。更多作品见[插件目录](mar
 想在游戏大厅里加一款自己的游戏？在独立仓库把它做成 `games` 的子插件。你来定义每位玩家能看到什么、轮到谁、能做哪些动作，以及怎样判定胜负。游戏平台负责大厅、邀请当前聊天的伙伴入座、桌聊和局后记录。
 
 1. 按[游戏作者接入指南](https://github.com/iinukami/whalelife-plugin-games/blob/main/GAME-AUTHORS.md)跑通[拿石子示例](https://github.com/iinukami/whalelife-plugin-games/tree/main/examples/take-stones)。两名玩家轮流拿石子，拿到最后一颗的获胜。
-2. 换上自己的游戏 ID 和规则。在 `plugin.yaml` 声明 `depends: [games]`，通过 `registerGame` 注册游戏。接口细节见[游戏平台契约](https://github.com/iinukami/whalelife-plugin-games/blob/main/CONTRACT.md)。
+2. 换上自己的游戏 ID 和规则。示例在 `plugin.yaml` 中声明 `depends: [games, web]`，用 `games` 的 `registerGame` 注册规则，用宿主的 `web` 服务显示棋盘。[游戏平台契约](https://github.com/iinukami/whalelife-plugin-games/blob/main/CONTRACT.md)
 3. 想让别人从商店安装时，在自己的仓库发布游戏包，使用完整 ID `games/<游戏短ID>` 投稿，并注明实测的游戏平台版本。[社区打包与投稿指南](market/community-packages.md#作者打包)
 
 ### 社区插件投稿与审核
