@@ -36,6 +36,20 @@ const pages = {
 };
 const $ = (id) => document.getElementById(id);
 const pinStorageKey = "whalelife.sidebar.pinnedPlugins";
+const pendingAttachmentsKey = "pending-attachments";
+const pendingAttachmentsLimit = 4 * 1024 * 1024;
+function readPendingAttachments() {
+  const entries = Object.create(null);
+  try {
+    const stored = JSON.parse(sessionStorage.getItem(pendingAttachmentsKey) || "{}");
+    for (const [id, entry] of Object.entries(stored)) {
+      if (typeof entry?.text === "string" && Array.isArray(entry.images) &&
+          entry.images.every(image => typeof image?.dataUrl === "string" && typeof image.mimeType === "string"))
+        entries[id] = entry;
+    }
+  } catch {}
+  return entries;
+}
 function readPinnedPlugins() {
   try {
     const value = JSON.parse(localStorage.getItem(pinStorageKey) || "[]");
@@ -77,10 +91,10 @@ class ConsoleApp {
     probes: {},
     messages: [],
     pendingImages: [],
-    restoredBySession: Object.create(null),
+    pendingAttachmentsBySession: readPendingAttachments(),
     decodingBySession: Object.create(null),
 
-    // 一轮失败时那句「图放回哪了 / 别急着再发」必须挺过一次会话重同步：
+    // 一轮失败时的说明必须挺过一次会话重同步：
     // syncSession 会拿服务端历史整份替换 messages，只挂在本地气泡里的说明活不过去。
     // 所以另存一份，历史铺完之后再贴到末尾。勘 2026-12-09
     sessionNotice: {},
@@ -488,7 +502,6 @@ class ConsoleApp {
       if (this.viewTimer) clearTimeout(this.viewTimer);
     } else if (savedView?.atBottom) this.pendingScrollBottom = true;
     this.state.session = id;
-    this.renderPendingImages();
     this.state.sessions = choices.items;
     this.state.sessionName = choices.items.find(item => item.id === id)?.name || id;
     if (this.state.memorySession && !choices.items.some(item => item.id === this.state.memorySession)) {
@@ -498,6 +511,13 @@ class ConsoleApp {
     }
     localStorage.whaleSession = id;
     this.state.messages = messageRows(page.items, page.positions);
+    const pending = this.state.pendingAttachmentsBySession[id];
+    if (pending) {
+      const history = pending.text === "" ? this.state.messages.slice(-8) : this.state.messages;
+      if (history.some(message => message.role === "user" && message.text === pending.text))
+        this.clearPendingAttachments(id);
+    }
+    this.renderPendingImages();
 
     // 上一次失败留下的说明，历史里没有这条，铺完历史补回去。勘 2026-12-09
     const notice = this.state.sessionNotice?.[id];
@@ -1208,6 +1228,8 @@ class ConsoleApp {
     ws.onopen = () => {
       if (kind === "logs") this.state.logs = [];
       this.updateConnection();
+      if (kind === "chat" && attempt > 0 && this.state.pendingAttachmentsBySession[this.state.session])
+        this.syncView();
       if (this.state.page === "chat") this.updateChatControls();
       if (this.state.page === "logs") this.render();
     };
@@ -1312,14 +1334,8 @@ class ConsoleApp {
           this.pendingSend = null;
           // 服务端说 entered 的这轮已经交给会话了：历史里可能已经有这一条、工具也可能
           // 已经跑过。这时再撤气泡回填，等于让用户顺手把同一条再发一遍。勘 2026-12-08
-          // 图是另一回事：气泡里的 data URL 一刷新就没了，这一轮没进历史的话，
-          // 服务端那几份上传文件也没人引着。所以只要有图就放回待发区，
-          // 但绝不自动重发——要与不要，由人自己点。勘 2026-12-09
-          // 已有的草稿图不能被覆盖：把这一轮的图接到后面，总共最多 4 张。
-          // 接不下的至少说一声，不能静默丢。勘 2026-12-09
           const sid = pending?.session || this.state.session;
-          const imageNote = this.restoreImages(sid, pending?.images);
-          // 输入框里已经有字的话，"文字请从上面复制"这句就是废话，不提。
+          this.rememberPendingAttachments(pending);
           // 输入框里已经有字的话，"文字请从上面复制"这句就是废话；
           // 纯图消息根本没有文字可复制，两种情况都不提。勘 2026-12-09
           const textNote =
@@ -1335,20 +1351,13 @@ class ConsoleApp {
               this.state.chatDraft = pending.text;
             }
           }
-          // 说明要写进这条气泡，不能只靠 toast：toast 只有一个位置，
-          // 后面待发区压缩完成时那句"一次最多发送 4 张图片"会把它整个盖掉，
-          // 图的下落就再也看不见了。顺便说清：这条本地气泡撑不过紧接着的会话重同步，
-          // 所以下面还会另存一份，等历史铺回来再贴上。勘 2026-12-09
-          const notes = textNote + (sid === this.state.session ? imageNote : "");
-          this.state.messages.push({ role: "error", text: data.error + notes });
+          this.state.messages.push({ role: "error", text: data.error + textNote });
 
           // 这条本地气泡撑不过紧接着的会话重同步（历史整份替换）。
           // 另存一份，等新一版历史铺上来再贴回去，别让图的下落一闪就没。勘 2026-12-09
-          if (textNote || imageNote)
-            (this.state.sessionNotice ||= {})[sid] = data.error + textNote + imageNote;
-          // toast 只有一条位置，后发的会盖掉前一条：图丢没丢、"已经送进去了"都得
-          // 并进这同一条，否则等于没说。勘 2026-12-09
-          this.toast(data.error + notes, true);
+          if (textNote || pending?.images.length)
+            (this.state.sessionNotice ||= {})[sid] = data.error + textNote;
+          this.toast(data.error + textNote, true);
         }
         this.state.chatBusy = false;
         this.reply = null;
@@ -1361,15 +1370,13 @@ class ConsoleApp {
       if (generation !== this.generation) return;
       this.updateConnection();
       if (kind === "chat" && this.state.chatBusy) {
-        // 断线那一轮的图同样没落库：气泡撑不过刷新，先接回待发区；
-        // 顺手清掉 pendingSend，别让下一次发送把它覆盖。勘 2026-12-10
         const pending = this.pendingSend;
         this.pendingSend = null;
         const sid = pending?.session || this.state.session;
-        const notes = this.restoreImages(sid, pending?.images);
+        this.rememberPendingAttachments(pending);
         const text = "连接已断开，本次回复可能尚未完成。重新连接后可刷新页面查看保存记录。";
-        this.state.messages.push({ role: "error", text: text + (sid === this.state.session ? notes : "") });
-        if (notes) (this.state.sessionNotice ||= {})[sid] = text + notes;
+        this.state.messages.push({ role: "error", text });
+        if (pending?.images.length) (this.state.sessionNotice ||= {})[sid] = text;
         this.state.chatBusy = false;
         this.reply = null;
         if (this.state.page === "chat") this.renderMessages();
@@ -1435,24 +1442,68 @@ class ConsoleApp {
     if ($("new-session")) $("new-session").disabled = this.state.chatBusy || this.sessionChanging;
   }
   composerImages() {
-    return [...(this.state.pendingImages || []), ...(this.state.restoredBySession?.[this.state.session] || [])];
+    return [...(this.state.pendingImages || [])];
   }
-  /** 把一次没送出去的图接回原会话的待发区，返回恢复和放不下的情况。 */
-  restoreImages(session, images) {
-    if (!images?.length) return "";
-    const current = session === this.state.session;
-    const existing = this.state.restoredBySession[session] || [];
-    const room = 4 - existing.length - (current ? this.state.pendingImages.length : 0);
-    const restored = images.slice(0, Math.max(0, room));
-    if (restored.length) {
-      this.state.restoredBySession[session] = existing.concat(restored);
-      if (current) this.renderPendingImages();
+  rememberPendingAttachments(pending) {
+    if (!pending?.images.length) return;
+    const { session, text, images } = pending;
+    this.state.pendingAttachmentsBySession[session] = { text, images, at: Date.now() };
+    this.savePendingAttachments();
+    if (session === this.state.session) this.renderPendingImages();
+  }
+  savePendingAttachments() {
+    const entries = this.state.pendingAttachmentsBySession;
+    try {
+      let serialized = JSON.stringify(entries);
+      if (new TextEncoder().encode(serialized).length > pendingAttachmentsLimit) {
+        serialized = JSON.stringify(Object.fromEntries(Object.entries(entries).map(
+          ([id, { text, at }]) => [id, { text, images: [], at }],
+        )));
+      }
+      sessionStorage.setItem(pendingAttachmentsKey, serialized);
+    } catch {}
+  }
+  clearPendingAttachments(session) {
+    delete this.state.pendingAttachmentsBySession[session];
+    this.savePendingAttachments();
+  }
+  renderPendingAttachments() {
+    const session = this.state.session;
+    const pending = this.state.pendingAttachmentsBySession[session];
+    let banner = $("pending-attachments");
+    if (!pending) {
+      banner?.remove?.();
+      return;
     }
-    const lost = images.length - restored.length;
-    if (!restored.length) return `；${lost} 张图放不回输入框`;
-    return lost > 0
-      ? `；${restored.length} 张图已放回输入框下面，另有 ${lost} 张放不下`
-      : "；图已放回输入框下面";
+    const input = $("chat-input");
+    if (!input) return;
+    if (!banner) {
+      banner = document.createElement("div");
+      banner.id = "pending-attachments";
+      input.before(banner);
+    }
+    const { images } = pending;
+    if (!images.length) {
+      banner.textContent = "上次有一轮附件没确认，去历史里看看";
+      return;
+    }
+    banner.innerHTML = `<p>上次那轮的 ${images.length} 张图还没确认，点下面「恢复」或「丢弃」</p>
+      <div class="composer-images">${images.map(image =>
+        `<figure class="pending-image"><img src="${e(image.dataUrl)}" alt="待确认图片"></figure>`,
+      ).join("")}</div>
+      <button type="button" class="btn small" data-restore-attachments>恢复</button>
+      <button type="button" class="btn small" data-discard-attachments>丢弃</button>`;
+    const discard = () => {
+      this.clearPendingAttachments(session);
+      this.renderPendingImages();
+    };
+    banner.querySelector("[data-discard-attachments]").onclick = discard;
+    banner.querySelector("[data-restore-attachments]").onclick = () => {
+      const room = Math.max(0, 4 - this.state.pendingImages.length);
+      this.state.pendingImages.push(...images.slice(0, room));
+      discard();
+      if (images.length > room) this.toast(`一次最多发送 4 张图片，有 ${images.length - room} 张放不下`, true);
+    };
   }
   sendMessage() {
     const text = ($("chat-input")?.value || "").trim();
@@ -1484,7 +1535,6 @@ class ConsoleApp {
     this.state.chatBusy = true;
     this.state.chatDraft = "";
     this.state.pendingImages = [];
-    delete this.state.restoredBySession[session];
     this.reply = null;
     $("chat-input").value = "";
     this.renderPendingImages();
@@ -1552,6 +1602,7 @@ class ConsoleApp {
   renderPendingImages() {
     const strip = $("composer-images");
     if (!strip) return;
+    this.renderPendingAttachments();
     const images = this.composerImages();
     strip.innerHTML = images
       .map(
@@ -1563,10 +1614,7 @@ class ConsoleApp {
     if (!images.length) return;
     strip.querySelectorAll("[data-drop]").forEach((button) => {
       button.onclick = () => {
-        const index = Number(button.dataset.drop);
-        const drafts = this.state.pendingImages;
-        if (index < drafts.length) drafts.splice(index, 1);
-        else this.state.restoredBySession[this.state.session].splice(index - drafts.length, 1);
+        this.state.pendingImages.splice(Number(button.dataset.drop), 1);
         this.renderPendingImages();
       };
     });
