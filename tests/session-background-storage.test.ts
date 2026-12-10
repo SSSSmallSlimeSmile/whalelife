@@ -8,8 +8,10 @@ import { readFile, writeFile, readdir } from "node:fs/promises";
 import { join, dirname } from "node:path";
 import { createRequire, syncBuiltinESMExports } from "node:module";
 import { Memory } from "../core/memory.ts";
+import { MemoryEngine } from "../core/memory-engine.ts";
 import { Logger } from "../core/logger.ts";
 import { prepareSessionBackground } from "../core/session-background.ts";
+import { startWeb } from "../core/web.ts";
 import { temporaryDirectory } from "./temporary-directory.ts";
 
 const identity = { persona_id: "a", persona_name: "A", persona_revision: "original" };
@@ -28,6 +30,78 @@ async function fixture(t: TestContext) {
     memory.appendContext(prepareSessionBackground(owner, value), actor, guard);
   return { root, memory, events, save };
 }
+
+test("knowledge HTTP browses existing background parts and searches their source without adding recall or chat records", async t => {
+  const f = await fixture(t);
+  const parts = ["我在灯塔下留下了一枚铜纽扣。", "潮声渐近。".repeat(400) + "白帆靠岸"];
+  const receipt = await f.save(input({ parts, origin: { platform: "合成平台", action: "航海手记" } }));
+  const other = await f.save(input({ sessionId: "two", author: "plugin", parts: ["另一位也写了铜纽扣。"] }));
+
+  // Open already-written episodes in a new reader, as after upgrading from the original writer.
+  const logger = new Logger(join(f.root, "logs"));
+  const memory = new Memory(join(f.root, "memory"), logger);
+  const engine = new MemoryEngine(memory);
+  const space = await engine.createSpace("两份测试会话共同加入的空间");
+  const settings = (await engine.state("one")).settings;
+  await engine.settings("one", settings, [space.id]);
+  await engine.settings("two", settings, [space.id]);
+  const original = await memory.readSession("one");
+  const before = await engine.state("one");
+  const web = await startWeb({ web: { port: 0 } }, { channels: {}, logger, memory, memoryEngine: engine }, {});
+  t.after(() => web.close());
+  const address = web.server.address();
+  assert.ok(address && typeof address !== "string");
+  const base = "http://127.0.0.1:" + address.port;
+  const login = await fetch(base + "/api/login", { method: "POST", body: "{}" });
+  assert.equal(login.status, 200);
+  const headers = { Cookie: login.headers.get("set-cookie")!.split(";")[0] };
+  async function inspect(id: string, params: Record<string, string> = {}) {
+    const response = await fetch(base + "/api/memory/knowledge?" + new URLSearchParams({ id, ...params }), { headers });
+    assert.equal(response.status, 200);
+    return response.json();
+  }
+  for (const [index, id] of receipt.recordIds.entries()) {
+    const page = await inspect("one", { limit: "1", offset: String(index) });
+    assert.equal(page.total, 2);
+    assert.equal(page.items.length, 1);
+    const item = page.items[0];
+    assert.deepEqual(
+      [item.id, item.group_id, item.part_index, item.part_count, item.text],
+      [id, receipt.id, index, 2, parts[index]],
+    );
+    assert.deepEqual([item.kind, item.role, item.session, item.author, item.persona_name, item.persona_revision],
+      ["plugin_context", "background", "one", "persona", identity.persona_name, identity.persona_revision]);
+    assert.deepEqual(item.origin, original[index].origin);
+    assert.equal(item.occurred_at, original[index].occurred_at);
+  }
+  assert.deepEqual((await inspect("one", { query: "白帆靠岸" })).items.map((item: any) => item.id), [receipt.recordIds[1]]);
+  const bySource = await inspect("one", { query: "航海手记" });
+  assert.deepEqual(new Set(bySource.items.map((item: any) => item.id)), new Set(receipt.recordIds));
+  assert.deepEqual((await engine.inspect("one", "白帆靠岸")).items.map(item => item.id), [receipt.recordIds[1]]);
+  const second = await inspect("two", { query: "铜纽扣" });
+  assert.deepEqual(second.items.map((item: any) => [item.id, item.author]), [[other.recordIds[0], "plugin"]]);
+
+  const share = await fetch(base + "/api/memory/knowledge", { method: "POST",
+    headers: { ...headers, "Content-Type": "application/json" },
+    body: JSON.stringify({ id: "one", record_id: receipt.recordIds[0], action: "share", space_id: space.id }),
+  });
+  assert.equal(share.status, 400);
+  assert.deepEqual((await engine.search("one", "铜纽扣", { persistTrace: false })).items, []);
+  assert.deepEqual((await memory.readConversationPage("one", 20)).items, []);
+  assert.deepEqual((await engine.contextRows("one")).map(item => item.id), receipt.recordIds);
+  assert.deepEqual(await memory.readSession("one"), original);
+  assert.deepEqual(await engine.state("one"), before);
+
+  // Historical event-state overlays still take precedence over the management projection.
+  const knowledge = join(memory.sessionDir("one"), "knowledge");
+  await writeFile(join(knowledge, "state.json"), JSON.stringify({ ...before, records: [
+    { id: receipt.recordIds[0], kind: "event-state", status: "archived", pinned: false },
+    { id: receipt.recordIds[1], kind: "event-state", status: "active", pinned: false, context_excluded: true },
+  ] }));
+  assert.equal((await inspect("one", { query: "航海手记" })).total, 0);
+  const archived = await inspect("one", { query: "航海手记", archived: "true" });
+  assert.deepEqual(archived.items.map((item: any) => [item.id, item.status]), [[receipt.recordIds[0], "archived"]]);
+});
 
 test("ordered background batches persist once, keep their original identity and survive restart", async t => {
   const f = await fixture(t), attempts = await Promise.all([f.save(), f.save(), f.save()]), first = attempts[0];

@@ -60,6 +60,37 @@ test("cognition maintenance exposes provenance and rollback without reviving sup
   assert.match(html, /含不确定判断/);
 });
 
+test("saved backgrounds show original authorship, source and ordered parts without knowledge-edit actions", () => {
+  const app = fixture("knowledge");
+  const keyword = "找到末尾";
+  const original = "开头\n" + "长文".repeat(550) + keyword + " <正文>";
+  const common = { kind: "plugin_context", owner: "example-addon", origin: { plugin: "example-addon",
+    platform: "桌游", action: "感想<&>" }, ts: "2026-12-01T08:00:00Z", persona_name: "此前的人格" };
+  app.state.knowledgeQuery = keyword;
+  app.state.memoryDetails = { memberships: ["shared"], spaces: [{ id: "shared", joined: true }], items: [
+    { ...common, id: "part-a", author: "persona", persona_name: "阿鲸<原名>", part_index: 1, part_count: 3,
+      text: original, occurred_at: "2026-11-30T09:00:00Z" },
+    { ...common, id: "part-b", author: "plugin", status: "archived", part_index: 0, part_count: 1, text: "单段原文" },
+    { id: "event", kind: "episode", status: "active", text: "普通经历" },
+  ] };
+  const [persona, plugin, episode] = [...renderMemory(app).matchAll(/<article\b[^>]*>[\s\S]*?<\/article>/g)].map(m => m[0]);
+  assert.match(persona, /会话背景/);
+  assert.match(persona, /作者：人格「阿鲸&lt;原名&gt;」/);
+  assert.match(persona, /来源：example-addon \/ 桌游 \/ 感想&lt;&amp;&gt;/);
+  assert.match(persona, /第 2 \/ 3 片/);
+  assert.match(persona, /保存于/);
+  assert.match(persona, /发生于/);
+  assert.match(persona, /<summary>[\s\S]*找到末尾 &lt;正文&gt;[\s\S]*?<\/summary>/);
+  assert.ok(persona.includes(original.replace("<正文>", "&lt;正文&gt;")));
+  assert.match(plugin, /作者：插件「example-addon」/);
+  assert.match(plugin, /单段原文/);
+  assert.match(plugin, /已归档/);
+  assert.doesNotMatch(plugin, /此前的人格|第 1 \/ 1 片|<details/);
+  assert.doesNotMatch(persona + plugin, /data-knowledge-(action|share)|鲜活度|召回依据/);
+  assert.match(episode, /data-knowledge-action="pin"/);
+  assert.match(episode, /data-knowledge-share="event"/);
+});
+
 test("local fact editor counts Unicode code points and refuses the total beyond 100", async (t) => {
   const app = fixture("local-facts", "鲸".repeat(99) + "🐋");
   let html = renderMemory(app);

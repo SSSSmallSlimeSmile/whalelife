@@ -2445,6 +2445,12 @@ dialog::backdrop {
   overflow-wrap: anywhere;
   margin: 10px 0;
 }
+.memory-background { overflow-wrap: anywhere; }
+.memory-background .row { flex-wrap: wrap; }
+.memory-background-full { margin: 10px 0; }
+.memory-background-full summary { color: var(--accent); cursor: pointer; }
+.memory-background-excerpt { color: var(--text); white-space: pre-wrap; }
+.memory-background-full[open] .memory-background-excerpt { display: none; }
 .memory-recall-reason,
 .memory-usage {
   font-size: 13px;
