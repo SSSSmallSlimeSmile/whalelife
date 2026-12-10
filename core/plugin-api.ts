@@ -291,12 +291,16 @@ export type IncomingMessageData = {
   images?: ChannelImage[];
 };
 export type OutgoingMessage = { channel: string; account: string; peer: string; sessionId: string; text: string; deliveryId: string; replyTo?: string; transient?: true };
+export type DeliveryReference = { sessionId: string; peer: string; messageId: string; deliveryId: string };
+export type DeliveryDisplay = { action?: string; sentParts?: number };
 export type ChannelAdapter = {
   id: string; name?: string; account: string; persona?: string; permission?: Permission;
   /** Follow the active host persona for each new turn. Mutually exclusive with persona. */
   personaMode?: "active";
   /** Optional fallback when the main model explicitly rejects image input. */
   describeImages?(input: { peer: string; messageId: string; images: ChannelImage[] }, context: { signal: AbortSignal }): Promise<string>;
+  /** Read-only inspection of confirmed outgoing deliveries. Return known display facts only; never send or retry. */
+  describeDeliveries?(entries: DeliveryReference[], context: { signal: AbortSignal }): Promise<({ deliveryId: string } & DeliveryDisplay)[]>;
   send(message: OutgoingMessage, options: { signal: AbortSignal }): Promise<void>;
 };
 export type ChannelResult = {

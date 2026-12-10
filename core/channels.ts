@@ -11,10 +11,14 @@ import { validateOrigin, type Origin } from "./provenance.ts";
 import type { ToolTurn } from "./tool-retention.ts";
 import { TurnInput } from "./turn-input.ts";
 import { outgoingMessage } from "./channel-history.ts";
-import type { ChannelAdapter as PublicChannelAdapter, ChannelImage, ChannelTurn, IncomingMessageData, SenderProfile, TurnAppendResult } from "./plugin-api.ts";
+import type { ChannelAdapter as PublicChannelAdapter, ChannelImage, ChannelTurn, DeliveryDisplay, DeliveryReference, IncomingMessageData, SenderProfile, TurnAppendResult } from "./plugin-api.ts";
 import { channelImageFingerprint, containsAttachedImageBytes, snapshotChannelImages, withPrivateChannelImages } from "./channel-images.ts";
 import { normalizeSenderProfile } from "./sender-profile.ts";
 import { channelFailureReason } from "./channel-errors.ts";
+import { inspectDeliveryBatch } from "./channel-inspection.ts";
+
+export type { DeliveryDisplay } from "./plugin-api.ts";
+export type ChannelDeliveryRef = DeliveryReference & { plugin: string; channel: string; account: string };
 
 export type ChannelRoute = {
   channel: string;
@@ -52,6 +56,7 @@ export type ChannelAdapter = {
   personaMode?: "active";
   permission?: Permission;
   describeImages?: PublicChannelAdapter["describeImages"];
+  describeDeliveries?: PublicChannelAdapter["describeDeliveries"];
   send(message: OutgoingMessage, options: { signal: AbortSignal }): Promise<void>;
 };
 export type ChannelResult = {
@@ -172,6 +177,57 @@ export class Channels {
   }
   private registrationKey(id: string, account: string) {
     return JSON.stringify([id, account]);
+  }
+  /** Enrich one page with facts from the adapter that owns each archived delivery. */
+  async describeDeliveries(refs: ChannelDeliveryRef[], signal?: AbortSignal): Promise<Map<string, DeliveryDisplay>> {
+    const displays = new Map<string, DeliveryDisplay>();
+    if (this.closing || signal?.aborted || !refs.length) return displays;
+    const page = refs.slice(0, 100);
+    const ids = new Set<string>(), duplicates = new Set<string>();
+    for (const ref of page) {
+      if (ids.has(ref.deliveryId)) duplicates.add(ref.deliveryId);
+      ids.add(ref.deliveryId);
+    }
+    const groups = new Map<Registration, DeliveryReference[]>();
+    for (const { plugin, channel, account, sessionId, peer, messageId, deliveryId } of page) {
+      const reg = this.registrations.get(this.registrationKey(channel, account));
+      if (typeof reg?.adapter.describeDeliveries !== "function" || reg.owner !== plugin || duplicates.has(deliveryId) ||
+          ![sessionId, peer, messageId, deliveryId].every(value => typeof value === "string" && value.length && value.length <= 200)) continue;
+      const entries = groups.get(reg) ?? [];
+      entries.push({ sessionId, peer, messageId, deliveryId });
+      groups.set(reg, entries);
+    }
+    if (!groups.size) return displays;
+    const deadline = new AbortController();
+    const timer = setTimeout(() => deadline.abort(), 1000);
+    try {
+      await Promise.all(Array.from(groups, async ([reg, entries]) => {
+        const active = AbortSignal.any([deadline.signal, reg.controller.signal, ...(signal ? [signal] : [])]);
+        if (active.aborted) return;
+        const allowed = new Set(entries.map(entry => entry.deliveryId));
+        try {
+          const rows = await inspectDeliveryBatch(reg.adapter.describeDeliveries!.bind(reg.adapter), entries, active);
+          if (active.aborted || !Array.isArray(rows) || rows.length > 100) return;
+          const seen = new Set<string>();
+          for (const row of rows) {
+            if (!row || !allowed.has(row.deliveryId)) continue;
+            if (seen.has(row.deliveryId)) { displays.delete(row.deliveryId); continue; }
+            seen.add(row.deliveryId);
+            const display: DeliveryDisplay = {};
+            if (row.action !== undefined) {
+              try { display.action = validateOrigin({ action: row.action }, ["action"]).action?.trim(); }
+              catch { continue; }
+            }
+            if (row.sentParts !== undefined) {
+              if (!Number.isSafeInteger(row.sentParts) || row.sentParts < 1) continue;
+              display.sentParts = row.sentParts;
+            }
+            if (display.action || display.sentParts) displays.set(row.deliveryId, display);
+          }
+        } catch { /* The saved delivery remains readable without a live adapter. */ }
+      }));
+    } finally { clearTimeout(timer); }
+    return displays;
   }
   private alive(reg: Registration, signal?: AbortSignal) {
     if (this.closing) throw Error("渠道服务已关闭");

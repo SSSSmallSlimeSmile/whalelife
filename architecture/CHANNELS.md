@@ -57,7 +57,7 @@ export async function apply(ctx: Context) {
 }
 ```
 
-`register({id, name?, account, persona?, personaMode?, permission?, send, describeImages?})` 返回：
+`register({id, name?, account, persona?, personaMode?, permission?, send, describeImages?, describeDeliveries?})` 返回：
 
 | 方法 | 行为 |
 | --- | --- |
@@ -72,6 +72,14 @@ export async function apply(ctx: Context) {
 | `dispose()` | 注销账号、取消生命周期信号；可重复调用 |
 
 `ctx.channels.send({channel,account,peer,messageId,text}, options?)` 是同插件已注册账号的直接发送便捷入口。它不能使用其他插件的账号。`send` 不是授权机制：插件须在自己的工具权限与业务授权范围内调用。
+
+### 临时出站回执的展示
+
+记忆检索把已确认出站消息中独立成条的「正文不留存」指纹回执折叠到投递详情。渠道可以实现只读的 `describeDeliveries(entries, { signal })`，让旧回执也能显示动作和实际发送段数。
+
+每项输入包含 `sessionId`、`peer`、`messageId` 和 `deliveryId`。主干只将当前页、本会话、同一插件和注册账号的投递交给该适配器。适配器按投递 ID 核对自己的台账，返回形如 `[{ deliveryId, action: "接话", sentParts: 2 }]` 的数组。`action` 为简短动作名，`sentParts` 为已确认完整发送的段数。两项均可省略，缺少可靠关联时跳过该投递。查询只读取已有记录，不发送消息、不补写历史，也不调用模型。
+
+插件停用、查询超时或缺少这个回调时，页面仍显示主干已保存的发送状态和指纹详情。其他会话分享的记录也只显示已有信息。
 
 ## 入站临时图片
 

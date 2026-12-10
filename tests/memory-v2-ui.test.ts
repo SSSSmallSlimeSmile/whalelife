@@ -91,6 +91,44 @@ test("saved backgrounds show original authorship, source and ordered parts witho
   assert.match(episode, /data-knowledge-share="event"/);
 });
 
+test("the timeline folds sent receipt fingerprints and keeps ordinary messages separate", () => {
+  const app = fixture("knowledge");
+  const fingerprint = "ab".repeat(32);
+  const marker = `[示例 临时私聊；正文不留存；指纹 ${fingerprint}]`;
+  const sent = { kind: "episode", source: "assistant", delivery_status: "sent",
+    origin: { plugin: "example", channel: "example", platform: "示例 私聊", action: "发送消息" } };
+  const incoming = { kind: "episode", source: "user",
+    origin: { plugin: "example", channel: "example", platform: "示例 私聊", action: "接收消息" } };
+  const quoted = `这段文字是示例：\n${marker}`;
+  app.state.memoryDetails = { items: [
+    { ...sent, id: "sent_" + "1".repeat(64), delivery_id: "delivery_a", text: marker, delivery_display: {} },
+    { ...sent, id: "sent_" + "2".repeat(64), delivery_id: "delivery_b", text: "我去查一下。" },
+    { ...sent, id: "sent_" + "3".repeat(64), delivery_id: "delivery_c", text: quoted },
+    { ...incoming, id: "user-a", text: marker },
+    { ...incoming, id: "user-b", text: "这是我的第二条消息。" },
+    { ...sent, id: "sent_" + "4".repeat(64), delivery_id: "delivery_d", text: marker,
+      delivery_display: { action: "接话", sentParts: 2 } },
+  ] };
+  const cards = [...renderMemory(app).matchAll(/<article\b[^>]*>[\s\S]*?<\/article>/g)].map(m => m[0]);
+  assert.equal(cards.length, 6);
+  const visible = (card: string) => card.replace(/<details\b[^>]*>[\s\S]*?<\/details>/g, "");
+  assert.match(visible(cards[0]), /示例/);
+  assert.match(visible(cards[0]), /已.{0,20}(发送|发出)|发送成功/);
+  assert.ok(!visible(cards[0]).includes(fingerprint));
+  assert.doesNotMatch(cards[0], /<details\b[^>]*\bopen\b/);
+  assert.ok(cards[0].includes(fingerprint));
+  assert.match(visible(cards[1]), /我去查一下。/);
+  assert.doesNotMatch(visible(cards[1]), /接话|2\s*段/);
+  assert.ok(visible(cards[2]).includes(quoted));
+  assert.ok(visible(cards[3]).includes(marker));
+  assert.match(visible(cards[4]), /这是我的第二条消息。/);
+  assert.match(visible(cards[5]), /接话/);
+  assert.match(visible(cards[5]), /2\s*段/);
+  assert.ok(!visible(cards[5]).includes(fingerprint));
+  assert.ok(cards[5].includes(fingerprint));
+  assert.doesNotMatch(cards[5], /<details\b[^>]*\bopen\b/);
+});
+
 test("local fact editor counts Unicode code points and refuses the total beyond 100", async (t) => {
   const app = fixture("local-facts", "鲸".repeat(99) + "🐋");
   let html = renderMemory(app);

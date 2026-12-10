@@ -8,7 +8,7 @@ import { clock, timezone } from "./time.ts";
 import { readFile } from "node:fs/promises";
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import { WebSocketServer, WebSocket } from "ws";
-import { Channels } from "./channels.ts";
+import { Channels, type ChannelDeliveryRef } from "./channels.ts";
 import { TurnInput } from "./turn-input.ts";
 import { conversationRows } from "./channel-history.ts";
 import { PluginWebRegistry } from "./plugin-web.ts";
@@ -365,6 +365,7 @@ export async function startWeb(config: any, services: any, runtime: any) {
                 offset: Number(memoryUrl.searchParams.get("offset") ?? "0"),
                 limit: Number(memoryUrl.searchParams.get("limit") ?? "25"),
               },
+              (refs: ChannelDeliveryRef[]) => channels.describeDeliveries(refs, lifetime.signal),
             ),
           );
         if (req.method === "POST") {
