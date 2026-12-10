@@ -660,3 +660,88 @@ test("explicitly enabling one model on a disabled connection keeps its siblings 
   );
   assert.deepEqual(saved.bindings, config.bindings);
 });
+
+// 控制台常通过 http://<局域网 IP>:9270 访问，那是非安全上下文：crypto.randomUUID 不存在，
+// crypto.getRandomValues 仍在。下面复现该环境，确认 id 生成与模板卡片点击都不再依赖 randomUUID。
+async function withCrypto(
+  value: Record<string, unknown>,
+  action: () => void | Promise<void>,
+) {
+  const original = Object.getOwnPropertyDescriptor(globalThis, "crypto")!;
+  Object.defineProperty(globalThis, "crypto", { configurable: true, value });
+  try {
+    await action();
+  } finally {
+    Object.defineProperty(globalThis, "crypto", original);
+  }
+}
+
+function insecureRandom() {
+  let seed = 1;
+  return {
+    getRandomValues<T extends Uint8Array>(bytes: T) {
+      for (let index = 0; index < bytes.length; index++)
+        bytes[index] = (seed = (seed * 33 + 7) % 256);
+      return bytes;
+    },
+  };
+}
+
+test("uid 在没有 crypto.randomUUID 的非安全上下文里仍生成合法 id", async () => {
+  const { uid } = await import(new URL("../core/ui/api.js", import.meta.url).href);
+  assert.match(uid("model"), /^model_[0-9a-f]{12}$/);
+  assert.notEqual(uid("model"), uid("model"));
+  await withCrypto(insecureRandom(), () => {
+    assert.match(uid("provider"), /^provider_[0-9a-f]{12}$/);
+    assert.notEqual(uid("provider"), uid("provider"));
+  });
+});
+
+test("非安全上下文下点模板卡片仍写入草稿、关掉弹窗并重绘", async t => {
+  const app = appFor(fixture(), "chat");
+  const cards: any[] = [{ dataset: { template: "deepseek" } }];
+  const addButton: any = { dataset: {} };
+  let closed = 0;
+  let rendered = 0;
+  let dialogTitle = "";
+  app.content = {
+    querySelectorAll: (selector: string) =>
+      selector === "[data-add]" ? [addButton] : [],
+    querySelector: () => null,
+  };
+  app.dialog = (title: string) => {
+    dialogTitle = title;
+  };
+  app.closeDialog = () => {
+    closed++;
+  };
+  app.render = () => {
+    rendered++;
+  };
+  const previous = Object.getOwnPropertyDescriptor(globalThis, "document");
+  Object.defineProperty(globalThis, "document", {
+    configurable: true,
+    value: {
+      querySelectorAll: (selector: string) =>
+        selector === "[data-template]" ? cards : [],
+    },
+  });
+  t.after(() => {
+    if (previous) Object.defineProperty(globalThis, "document", previous);
+    else Reflect.deleteProperty(globalThis, "document");
+  });
+  await withCrypto(insecureRandom(), () => {
+    bindModels(app);
+    addButton.onclick();
+    assert.match(dialogTitle, /新增对话配置/);
+    assert.ok(cards[0].onclick, "模板卡片必须挂上点击处理");
+    cards[0].onclick();
+    assert.ok(app.state.modelDraft, "点卡片后必须写入草稿");
+    assert.match(app.state.modelDraft.id, /^model_[0-9a-f]{12}$/);
+    assert.match(app.state.modelDraft.providerId, /^provider_[0-9a-f]{12}$/);
+    assert.equal(app.state.modelDraft.template, "deepseek");
+  });
+  assert.equal(closed, 1);
+  assert.equal(rendered, 1);
+});
+
