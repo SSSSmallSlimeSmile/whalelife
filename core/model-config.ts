@@ -469,6 +469,13 @@ export function resolveModel(config: any, selected: string) {
   };
 }
 
+type ConsoleAccessSettings = {
+  host: string;
+  lan_enabled: boolean;
+  lan_address?: string;
+  password: string;
+};
+
 export class ModelConfig {
   diagnostics?: Diagnostics;
   file: string;
@@ -591,6 +598,36 @@ export class ModelConfig {
       disk.web ??= {};
       disk.web.open_browser_on_start = enabled;
       return this.persist(disk, hash(raw), "控制台启动设置已保存");
+    });
+    this.queue = task.catch(() => {});
+    return task;
+  }
+  setConsoleAccess(
+    revision: string,
+    { host, lan_enabled, lan_address, password }: ConsoleAccessSettings,
+    expected?: ConsoleAccessSettings,
+  ) {
+    const task = this.queue.then(async () => {
+      const raw = await readFile(this.file, "utf8");
+      if (!revision || revision !== this.revision || hash(raw) !== revision)
+        throw new ModelConfigError("控制台配置已变化，请刷新后重新编辑", 409);
+      const disk = parseConfig(raw);
+      disk.web ??= {};
+      // A newly opened window can have the latest revision while the listener still
+      // has the settings from before an external edit. Preserve that edit as well.
+      if (expected && (
+        (disk.web.host ?? "127.0.0.1") !== expected.host ||
+        (disk.web.lan_enabled === true) !== expected.lan_enabled ||
+        disk.web.lan_address !== expected.lan_address ||
+        String(disk.web.password ?? "") !== expected.password
+      )) throw new ModelConfigError("控制台访问设置已在配置文件中修改，请重启加载后再编辑", 409);
+      disk.web.host = host;
+      disk.web.lan_enabled = lan_enabled;
+      disk.web.password = password;
+      if (lan_address === undefined) delete disk.web.lan_address;
+      else disk.web.lan_address = lan_address;
+      // The listener owns the active binding and credentials until the switch completes.
+      return this.persist(disk, revision, "控制台访问设置已保存");
     });
     this.queue = task.catch(() => {});
     return task;

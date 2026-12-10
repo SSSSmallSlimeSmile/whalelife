@@ -60,6 +60,8 @@ The default persona is **鲸鲸** (Jingjing). Use **人格配置** (persona sett
 
 The console is the web page where you configure models and chat with your companion. On a desktop, WhaleLife opens it in your default browser when the service is ready. To open it yourself on future starts, turn off **启动时自动打开控制台** at the bottom of **概览** (overview). The link from DSH works whenever WhaleLife is running.
 
+To use the console from your phone on the same network, open **概览 → 启动设置**, enable **局域网访问**, select the computer’s Wi-Fi or Ethernet address, and open the displayed URL on your phone. An optional console password applies to both local and LAN access.
+
 ### Update an existing installation
 
 In **概览** (overview), choose **检查更新** (check for updates), review the release, then choose **更新并重启** (update and restart). Updates preserve configuration, personas, memory, and installed plugin data. Keep enough disk space for the update backup. For older installations and recovery details, see the [usage guide](architecture/USAGE.md) (Chinese).

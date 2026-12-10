@@ -11,6 +11,7 @@ import { renderMemory, bindMemory, loadMemory } from "./memory.js";
 import { renderContextMeter } from "./context.js";
 import { renderStore, bindStore } from "./plugin-store.js";
 import { resetHostUpdateSession } from "./host-updates.js";
+import { togglePassword } from "./console-access.js";
 import { extensionPage, extensionNavigation, extensionActiveKey, extensionSignature, updateExtensionContent } from "./extensions.js";
 import {
   renderOverview,
@@ -148,6 +149,7 @@ class ConsoleApp {
       event.preventDefault();
       this.login();
     };
+    $("login-password-eye").onclick = event => togglePassword($("password"), event.currentTarget, "访问密码");
     $("refresh").onclick = () => this.reload();
     $("menu-toggle").onclick = () => {
       if (innerWidth <= 760) {
@@ -389,7 +391,7 @@ class ConsoleApp {
     await this.syncSession();
   }
   async login() {
-    const button = $("login-form").querySelector("button");
+    const button = $("login-form").querySelector("[type=submit]");
     button.disabled = true;
     $("login-error").textContent = "";
     try {
@@ -1048,7 +1050,8 @@ class ConsoleApp {
     this.syncing = true;
     try {
       await this.load();
-      if (this.state.page === page && !this.state.chatBusy) this.render();
+      if (this.state.page === page && !this.state.chatBusy &&
+          !(page === "overview" && this.content.querySelector("[data-console-access] :focus"))) this.render();
     } catch (error) {
       if (error.status === 401) this.requireLogin();
       else this.toast(error.message, true);
@@ -1335,11 +1338,14 @@ class ConsoleApp {
         );
     };
   }
-  requireLogin() {
+  requireLogin(message) {
     if (!this.authenticated) return;
     const wasUpdating = resetHostUpdateSession(this);
     this.reloadAfterHostUpdate = wasUpdating;
     this.authenticated = false;
+    delete this.consoleAccess;
+    this.content.querySelector("[data-console-access]")?.replaceChildren();
+    if ($("password").type === "text") togglePassword($("password"), $("login-password-eye"), "访问密码");
     this.closePinMenu();
     this.hideStore();
     this.generation++;
@@ -1347,9 +1353,9 @@ class ConsoleApp {
     this.logWS?.close();
     $("shell").hidden = true;
     $("login").hidden = false;
-    $("login-error").textContent = wasUpdating
+    $("login-error").textContent = message || (wasUpdating
       ? "请重新进入控制台，在概览中查看本次更新结果。"
-      : "服务已重启或登录已过期，请重新进入。";
+      : "服务已重启或登录已过期，请重新进入。");
   }
   updateConnection() {
     const online = this.chatConnected && this.logConnected;

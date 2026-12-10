@@ -2,7 +2,8 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  * Additional terms under AGPLv3 Section 7: see LICENSE-ADDITIONAL.
  */
-import { createServer } from "node:http";
+import { createServer, type IncomingMessage, type RequestListener } from "node:http";
+import type { Duplex } from "node:stream";
 import { clock, timezone } from "./time.ts";
 import { readFile } from "node:fs/promises";
 import { randomBytes, timingSafeEqual } from "node:crypto";
@@ -20,6 +21,7 @@ import { PluginUpdates } from "./plugin-updates.ts";
 import { officialUpdateEntries, readOfficialUpdateEntries } from "./official-update-registry.ts";
 import { HostUpdates } from "./host-updates.ts";
 import { CacheDiagnostics } from "./cache-diagnostics.ts";
+import { ConsoleAccess } from "./console-access.ts";
 
 const marketFiles = new Map([
   ["index.html", "text/html"],
@@ -36,9 +38,6 @@ const marketFiles = new Map([
 export async function startWeb(config: any, services: any, runtime: any) {
   const { logger, memory, sessions } = services;
   const channels = services.channels ?? new Channels(memory, sessions, config);
-  const { host = "127.0.0.1", port = 9270 } = config.web;
-  if (host !== "127.0.0.1" && (!config.web.lan_enabled || !config.web.password))
-    throw Error("局域网监听需 lan_enabled 与访问密码");
   const tokens = new Set<string>();
   const routes = new PluginWebRegistry();
   const official = new OfficialPlugins(runtime);
@@ -88,7 +87,6 @@ export async function startWeb(config: any, services: any, runtime: any) {
     return officialRead;
   }
   const register = (method: string, path: string, handler: any) => routes.register("", lifetime.signal, method, path, handler);
-  let origin = `http://${host}:${port}`;
   const assets = new Set([
     "styles.css",
     "models.css",
@@ -103,23 +101,12 @@ export async function startWeb(config: any, services: any, runtime: any) {
     "plugin-store.js",
     "plugin-updates.js",
     "host-updates.js",
+    "console-access.js",
     "personas.js",
     "memory.js",
     "context.js",
     "extensions.js",
   ]);
-  const allowedOrigin = (req: any) =>
-    !req.headers.origin ||
-    req.headers.origin === origin ||
-    (config.web.lan_enabled &&
-      (() => {
-        try {
-          const url = new URL(req.headers.origin);
-          return url.protocol === "http:" && url.host === req.headers.host;
-        } catch {
-          return false;
-        }
-      })());
   const authorized = (req: any) =>
     tokens.has(
       (req.headers.cookie ?? "").match(/(?:^|; )whale=([a-f0-9]+)/)?.[1],
@@ -145,7 +132,7 @@ export async function startWeb(config: any, services: any, runtime: any) {
       return services.modelConfig.savePersona(input);
     });
   };
-  const server = createServer(async (req, res) => {
+  const handleRequest: RequestListener = async (req, res) => {
     const send = (status: number, value: any) => {
       res.writeHead(status, {
         "Content-Type": "application/json; charset=utf-8",
@@ -155,7 +142,7 @@ export async function startWeb(config: any, services: any, runtime: any) {
     };
     try {
       if (services.hostStarting?.()) return send(503, { error: "本体正在启动，请稍后重试。" });
-      if (!allowedOrigin(req)) return send(403, { error: "来源无效" });
+      if (!access.allows(req)) return send(403, { error: "来源无效" });
       const pathname = req.url?.split("?", 1)[0] ?? "";
       if (req.method === "GET" && pathname === "/market") {
         res.writeHead(308, { Location: "/market/" + req.url!.slice(pathname.length) });
@@ -207,7 +194,8 @@ export async function startWeb(config: any, services: any, runtime: any) {
       }
       if (req.method === "POST" && req.url === "/api/login") {
         const input = await body(req);
-        const expected = String(config.web.password ?? "");
+        if (!access.allows(req)) return send(403, { error: "来源无效" });
+        const expected = access.password;
         const actual = String(input.password ?? "");
         if (
           expected &&
@@ -224,6 +212,12 @@ export async function startWeb(config: any, services: any, runtime: any) {
         return send(200, { ok: true });
       }
       if (!authorized(req)) return send(401, { error: "请先登录" });
+      if (pathname === "/api/console/access" && req.method === "GET") return send(200, access.view());
+      if (pathname === "/api/console/access" && req.method === "POST") {
+        if (req.headers["content-type"]?.split(";")[0].trim().toLowerCase() !== "application/json")
+          return send(415, { error: "请使用 JSON 提交访问设置。" });
+        return send(200, await access.update(await body(req), res, () => authorized(req) && access.allows(req)));
+      }
       if (pathname === "/api/community-plugins/manage" && req.method === "GET") {
         const { plugins } = await installedCommunityPackages(runtime, lastCommunityReviews);
         return send(200, { plugins });
@@ -326,7 +320,7 @@ export async function startWeb(config: any, services: any, runtime: any) {
         try { return send(200, await packages.apply(input)); }
         finally { lastOfficial = undefined; }
       }
-      const memoryUrl = new URL(req.url!, origin);
+      const memoryUrl = new URL(req.url!, access.localUrl);
       if (memoryUrl.pathname === "/api/session/list" && req.method === "GET") {
         const entries = await memory.listSessionMeta();
         return send(200, { items: Object.entries<any>(entries).filter(([, meta]) => !meta.deleted)
@@ -482,7 +476,7 @@ export async function startWeb(config: any, services: any, runtime: any) {
       if (req.method === "POST" && memoryUrl.pathname === "/api/memory/restore")
         return send(200, await services.memoryAdmin.restore(await body(req)));
       if (req.method === "GET" && req.url?.startsWith("/api/persona?")) {
-        const id = new URL(req.url, origin).searchParams.get("id");
+        const id = new URL(req.url, access.localUrl).searchParams.get("id");
         return send(200, await services.personaFiles.get(id));
       }
       if (req.method === "POST" && req.url === "/api/persona/config")
@@ -570,7 +564,7 @@ export async function startWeb(config: any, services: any, runtime: any) {
         } finally { res.off("close", cancel); }
       }
       if (req.method === "GET" && req.url?.startsWith("/api/session?")) {
-        const params = new URL(req.url, origin).searchParams;
+        const params = new URL(req.url, access.localUrl).searchParams;
         const id = params.get("id");
         if (!id) return send(400, { error: "请提供会话 ID" });
         // 不传分页参数时保持旧契约：最近 100 条的数组，旧调用方照旧能 rows.filter
@@ -621,7 +615,7 @@ export async function startWeb(config: any, services: any, runtime: any) {
       if (res.destroyed) return;
       if (!res.headersSent)
         send(
-          [400, 404, 409, 413, 500, 502, 503].includes(error.status)
+          [400, 401, 404, 409, 413, 500, 502, 503].includes(error.status)
             ? error.status
             : 400,
           {
@@ -631,11 +625,11 @@ export async function startWeb(config: any, services: any, runtime: any) {
         );
       else res.end();
     }
-  });
+  };
   const wss = new WebSocketServer({ noServer: true, maxPayload: 65536 });
-  server.on("upgrade", (req, socket, head) => {
+  const handleUpgrade = (req: IncomingMessage, socket: Duplex, head: Buffer) => {
     if (
-      services.hostStarting?.() || !allowedOrigin(req) ||
+      services.hostStarting?.() || !access.allows(req) ||
       !authorized(req) ||
       !["/ws/logs", "/ws/chat"].includes(req.url ?? "")
     ) {
@@ -645,7 +639,7 @@ export async function startWeb(config: any, services: any, runtime: any) {
     wss.handleUpgrade(req, socket, head, (ws) =>
       wss.emit("connection", ws, req),
     );
-  });
+  };
   wss.on("connection", (ws: WebSocket, req: any) => {
     const send = (data: any) => {
       if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(data));
@@ -755,17 +749,16 @@ export async function startWeb(config: any, services: any, runtime: any) {
     });
     ws.on("error", (error) => logger.warn("WebSocket 错误", { error }));
   });
-  await new Promise<void>((resolve, reject) => {
-    server.once("error", reject);
-    server.listen(port, host, () => {
-      const address = server.address();
-      if (address && typeof address !== "string") origin = `http://${host}:${address.port}`;
-      resolve();
+  const access = new ConsoleAccess(config.web, services.modelConfig,
+    () => createServer(handleRequest).on("upgrade", handleUpgrade),
+    () => {
+      tokens.clear();
+      for (const ws of wss.clients) ws.terminate();
     });
-  });
-  logger.info("Web 监听", { url: origin });
+  const warning = await access.start();
+  logger.info("Web 监听", { url: access.localUrl.replace(/\/$/, ""), ...(warning && { warning }) });
   return {
-    server,
+    get server() { return access.server; },
     wss,
     page: (path: string, handler: any) => register("GET", path, handler),
     api: (path: string, handler: any) => register("POST", path, handler),
@@ -776,11 +769,7 @@ export async function startWeb(config: any, services: any, runtime: any) {
       const handlers = routes.close();
       for (const ws of wss.clients) ws.terminate();
       wss.close();
-      const closed = new Promise<void>((resolve) => server.close(() => resolve()));
-      // A gated worker has accepted no user operations. A browser preconnect can
-      // otherwise keep server.close() pending until the supervisor's shutdown deadline.
-      if (services.hostStarting?.()) server.closeAllConnections();
-      await Promise.all([handlers, closed]);
+      await Promise.all([handlers, access.close(Boolean(services.hostStarting?.()))]);
     },
   };
 }

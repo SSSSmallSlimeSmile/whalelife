@@ -51,7 +51,7 @@ test("overview saves the startup switch immediately and restores its value after
   const app = {
     state: { config: { ...fixture(), openBrowserOnStart: true }, status: { memory: {}, plugins: [] } },
     hostUpdate: {},
-    content: { querySelector: (key: string) => key === "#open-browser-on-start" ? toggle : {} },
+    content: { querySelector: (key: string) => key === "#open-browser-on-start" ? toggle : key === "[data-host-update]" ? {} : null },
     toast() {},
   };
   const markup = renderOverview(app);

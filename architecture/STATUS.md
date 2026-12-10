@@ -154,7 +154,7 @@ manifest.apiVersion 在 import 之前检查，省略仍按旧1.x兼容；公开C
 - off禁止工具，full按授权执行；ask中可直接放行的调用可运行，需要批准的调用没有队列和批准界面，目前拒绝。full不等于操作系统提权，也不能绕过数据规则。
 - 控制台已有概览、模型服务、使用配置、人格、对话、记忆、插件管理和日志。插件管理只展示扩展；运行数按实际状态统计，模型数使用有效配置过滤口径。
 - 插件页面可自动出现在设置按钮/导航中，停用后移除；页面容器不是恶意代码沙箱。
-- HTTP和WebSocket有登录及来源校验，默认本机访问。当前会话选择及记忆在服务端；浏览器本地旧ID仅供首次迁移，后续以主干选择为准。
+- HTTP 和 WebSocket 有登录及来源校验，默认本机访问。概览可选择网卡开放局域网访问，并单独设置或移除本机与局域网共用的访问密码。当前会话选择及记忆在服务端；浏览器本地旧ID仅供首次迁移，后续以主干选择为准。
 
 代码：[logger.ts](../core/logger.ts)、[permission.ts](../core/permission.ts)、[web.ts](../core/web.ts)、[app.js](../core/ui/app.js)、[views.js](../core/ui/views.js)、[memory.js](../core/ui/memory.js)、[extensions.js](../core/ui/extensions.js)。
 
