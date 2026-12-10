@@ -8,8 +8,8 @@
 
 | 插件 | 版本 | 程序文件数 | 此版验证的必需插件 |
 | --- | --- | ---: | --- |
-| QQ | 0.26.0 | 2925 | — |
-| QQ 空间 | 0.5.2 | 136 | QQ 0.22.0、0.23.0、0.24.0、0.25.0、0.26.0（最低 0.22.0） |
+| QQ | 0.26.1 | 2925 | — |
+| QQ 空间 | 0.5.2 | 136 | QQ 0.22.0、0.23.0、0.24.0、0.25.0、0.26.0、0.26.1（最低 0.22.0） |
 | 自主性 | 0.6.3 | 16 | — |
 | 图库 | 0.1.4 | 382 | — |
 | 网上冲浪 | 0.1.1 | 1239 | — |
@@ -65,7 +65,7 @@ node ./market/tools/cache-official.mjs $pluginId $source
 
 ### QQ 桌面组件
 
-QQ 0.22.0、0.23.0、0.24.0、0.25.0 和 0.26.0 桌面版使用相同的 NapCat 4.18.41 Shell、Framework 和 Frida 17.24.0 原生绑定。维护者可以使用插件作者 v0.19.3 Release 已提供的同版本原包，两项资产的 GitHub 摘要与当前 `engine.lock.json`、`desktop-engine.lock.json` 一致。第三方使用和再分发条件见插件的 `THIRD_PARTY_NOTICES.md` 与 NapCat 原许可证。[Shell 原包](https://github.com/iinukami/whalelife-plugin-qq/releases/download/v0.19.3/NapCat.Shell.Windows.Node.zip) · [Framework 原包](https://github.com/iinukami/whalelife-plugin-qq/releases/download/v0.19.3/NapCat.Framework.zip)
+QQ 0.22.0、0.23.0、0.24.0、0.25.0、0.26.0 和 0.26.1 桌面版使用相同的 NapCat 4.18.41 Shell、Framework 和 Frida 17.24.0 原生绑定。维护者可以使用插件作者 v0.19.3 Release 已提供的同版本原包，两项资产的 GitHub 摘要与当前 `engine.lock.json`、`desktop-engine.lock.json` 一致。第三方使用和再分发条件见插件的 `THIRD_PARTY_NOTICES.md` 与 NapCat 原许可证。[Shell 原包](https://github.com/iinukami/whalelife-plugin-qq/releases/download/v0.19.3/NapCat.Shell.Windows.Node.zip) · [Framework 原包](https://github.com/iinukami/whalelife-plugin-qq/releases/download/v0.19.3/NapCat.Framework.zip)
 
 0.23.0 保留了本次桌面构建中的文件换行。QQ 主程序和随包的图库入口均已从对应提交独立编译并逐字节比对。需要相同缓存字节时可直接使用本版商店附件。[QQ v0.23.0](https://github.com/iinukami/whalelife-plugin-qq/releases/tag/v0.23.0)
 
@@ -155,3 +155,5 @@ QQ 0.26.0 的最低宿主为 0.1.3。使用同一份主程序，在宿主 0.1.3 
 2026-11-28，在 Windows x64 验证电脑与文件 0.4.0 的最终 28 文件发行包。163 项回归全部通过，包含 Windows AppContainer、独立鼠标授权和临时专用 Chrome 本地页面的触点测试；在最低宿主 0.1.0（提交 `13bf1746a814c71e0faafa27e0d222504291401c`）的 7 项契约检查全部通过。新能力分别授权且默认关闭，宿主最低要求保持 0.1.0。
 
 同日，在 WhaleLife 0.1.7 隔离实例通过商店 HTTP 接口，从空缓存安装本版，并分别在旧版启用和停用时确认 0.1.2 → 0.4.0 更新。实际加载的版本、启停状态、原授权及限制、配置原始字节和样例数据均符合预期；两项新增授权保持关闭。安装后实际执行样例文件任务，卸载重装保留配置和样例资料。商店验收使用待发布的精确审核记录，从公开 GitHub Release 匿名下载旧、新安装包，核对缓存及安装后的文件；0.4.0 包为 116,566 字节，SHA-256 为 `d78a2c285315aa117487a250cf7c951e29310d98d7186c7d48a0439ef8143ee7`。测试限于隔离目录、合成资料和临时页面，浏览器触点的页面兼容范围见插件说明。
+
+2026-12-11，在 Windows x64 的宿主 0.1.16 隔离实例验证 QQ 0.26.1（提交 `e2d898019654c2573861c22e0f96da18f08f7518`），最低宿主保持 0.1.3。通过 `tools/trial-official-update.mjs` 验证 `0.26.0 → 0.26.1` 商店原地更新，另验证从空缓存连同 QQ 空间 0.5.2 安装 QQ 0.26.1，以及保留已装 QQ 空间 0.5.2 与四组配置/数据标记将父插件 QQ 从 0.26.0 原地更新至 0.26.1，升级后父子插件均正常激活且全部样例资料保留。完整包为 235,693,787 字节（2,925 个文件），SHA-256 为 `04792f759ed4ba04175ad64a275bba2fc6a9dda0bb3eb61ab9da8d58db31c624`，已从公开 GitHub Release 匿名下载复验。1,766 个桌面运行组件文件与 0.26.0 逐字节相同，零换行差异，业务回归（382 项单测）涵盖外接 OneBot 掉线重连恢复。
