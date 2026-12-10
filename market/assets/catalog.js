@@ -652,6 +652,35 @@ window.WHALELIFE_CATALOG = {
           "dependencies": {}
         }
       ]
+    },
+    {
+      "id": "games/three-old-cards",
+      "name": "三张旧牌",
+      "version": "0.8.0",
+      "author": "handsomebigboy",
+      "description": "在游戏平台与当前人格进行 48 张牌、8 座堡垒的推理对局，按人格保存战绩。",
+      "repository": "https://github.com/handsomebigboy/whalelife-plugin-three-old-cards",
+      "installation": "https://github.com/handsomebigboy/whalelife-plugin-three-old-cards/blob/4932f2128d4c2fc0fe3c120773e46dacf0bf022c/README.md",
+      "feedback": "https://github.com/handsomebigboy/whalelife-plugin-three-old-cards/issues",
+      "dependencies": [
+        "games"
+      ],
+      "collected": "2026-12-11",
+      "stars": 0,
+      "verifiedReleases": [
+        {
+          "version": "0.8.0",
+          "hostRange": "0.1.13",
+          "platform": "win32",
+          "arch": "x64",
+          "assetUrl": "https://github.com/handsomebigboy/whalelife-plugin-three-old-cards/releases/download/v0.8.0/three-old-cards-0.8.0.wlpkg.gz",
+          "sizeBytes": 68786,
+          "sha256": "9fd30a91faab48ddff9ff24f3bc7ff6522682c392417584e5f30c83733190e02",
+          "dependencies": {
+            "games": "0.1.14"
+          }
+        }
+      ]
     }
   ]
 };
