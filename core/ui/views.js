@@ -99,10 +99,11 @@ export function renderOverview(app) {
    .join(
      "",
    )}<div class="hint" style="margin-top:22px">${icon("info")}<span>连接测试结果可在模型服务页面查看。使用配置只会切换之后发起的请求。</span></div></div></section></div>
- <section class="panel startup-preference"><div class="panel-header"><h2>启动设置</h2></div>
- <div class="panel-body"><fieldset data-startup-controls aria-label="启动设置"${app.pendingOpenBrowser !== undefined || app.consoleAccess?.saving ? " disabled" : ""}><div class="startup-switch"><label for="open-browser-on-start">启动时自动打开控制台</label>
- <input id="open-browser-on-start" type="checkbox" role="switch" aria-describedby="open-browser-help" ${(app.pendingOpenBrowser ?? c.openBrowserOnStart) !== false ? "checked" : ""} ${app.pendingOpenBrowser !== undefined ? "disabled" : ""}>
- <small id="open-browser-help">下次启动 WhaleLife 时，在运行它的电脑上用默认浏览器打开。</small></div>
+ <section class="panel startup-preference" aria-labelledby="console-preferences-title"><div class="panel-header"><h2 id="console-preferences-title">控制台设置</h2></div>
+ <div class="panel-body"><fieldset data-startup-controls aria-labelledby="console-preferences-title"${app.pendingOpenBrowser !== undefined || app.consoleAccess?.saving ? " disabled" : ""}>
+ <div class="pref-row"><div class="pref-info"><label class="pref-title" for="open-browser-on-start">启动时自动打开控制台</label>
+ <small class="pref-description" id="open-browser-help">启动 WhaleLife 时，在这台电脑上打开网页。</small></div>
+ <div class="pref-action"><input class="pref-toggle" id="open-browser-on-start" type="checkbox" role="switch" aria-describedby="open-browser-help" ${(app.pendingOpenBrowser ?? c.openBrowserOnStart) !== false ? "checked" : ""} ${app.pendingOpenBrowser !== undefined ? "disabled" : ""}></div></div>
  <div data-console-access>${consoleAccessContent(app)}</div></fieldset></div></section>`;
 }
 export function bindOverview(app) {

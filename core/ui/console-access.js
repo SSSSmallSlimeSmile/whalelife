@@ -16,13 +16,57 @@ export function togglePassword(input, button, name) {
   button.innerHTML = icon(show ? "eyeOff" : "eye");
 }
 
-function networkState(ui) {
-  const saved = ui.data;
-  const { lanEnabled, address } = ui.network ?? saved;
-  const changed = lanEnabled !== saved.lanEnabled || (lanEnabled && address !== saved.address);
-  const retry = !changed && lanEnabled && Boolean(address) && !saved.lanUrls.length;
-  const available = saved.interfaces.some(item => item.address === address);
-  return { lanEnabled, address, retry, available, canApply: retry || (changed && (!lanEnabled || available)) };
+function preferredAddress(data) {
+  if (data.address) return data.interfaces.some(item => item.address === data.address) ? data.address : "";
+  // Only familiar physical adapter names qualify for one-click setup. A VPN or
+  // virtual switch can also have a private IPv4 address; keep those a manual choice.
+  const physical = /^(?:(?:wi-fi|wifi|wlan|ethernet|无线局域网|无线网络连接|以太网|本地连接)(?:\s+\d+)?|(?:eth|en|wlan)\d+|(?:en|wl)(?:p\d+s\d+(?:f\d+)?|o\d+|s\d+(?:f\d+)?|x[\da-f]{12}))$/i;
+  const home = /^(?:10\.|192\.168\.|172\.(?:1[6-9]|2\d|3[01])\.)/;
+  const candidates = data.interfaces.filter(({ name, address }) => physical.test(name) && home.test(address));
+  return candidates.length === 1 ? candidates[0].address : "";
+}
+
+function lanRow(ui, waiting) {
+  const data = ui.data;
+  const online = data.lanUrls.length > 0;
+  const needsConnection = data.lanEnabled && !online;
+  const retry = needsConnection && data.address && data.interfaces.some(item => item.address === data.address);
+  const noDirectAddress = needsConnection && !data.address;
+  const switching = ui.saving?.lanEnabled;
+  let description = data.hasPassword ? "开启后，同一网络的设备可用密码访问。" : "开启后，同一网络的设备可免密码访问。";
+  if (switching !== undefined) description = switching ? "正在连接局域网…" : "正在关闭局域网访问…";
+  else if (online) description = data.lanUrls.map(url => `<a href="${e(url)}">${e(url)}</a>`).join(" ");
+  else if (noDirectAddress) description = "尚未开启直连。";
+  else if (needsConnection) description = "尚无可用的局域网地址。";
+  const editor = ui.networkEditor ? `<div class="pref-detail pref-editor" id="console-network-editor">
+    <label for="console-lan-address">${data.lanEnabled ? "选择连接网络" : "选择网络后开启"}</label>
+    <div class="pref-inline-actions"><select id="console-lan-address"${waiting}>
+      <option value="">${data.interfaces.length ? "请选择 Wi-Fi 或有线网络" : "请先连接 Wi-Fi 或有线网络"}</option>
+      ${data.interfaces.map(({ name, address }) => `<option value="${e(address)}"${online && data.address === address ? " selected" : ""}>${e(name)} · ${e(address)}</option>`).join("")}
+    </select><button type="button" class="btn small" data-network-cancel${waiting}>取消</button></div></div>` : "";
+  return `<div class="pref-row" aria-busy="${switching !== undefined}">
+    <div class="pref-info"><label class="pref-title" for="console-lan-enabled">局域网访问</label>
+      <div class="pref-description pref-links" id="console-lan-help">${description}
+      ${!editor && (online || retry) ? `<button type="button" class="btn link small" data-network-edit aria-expanded="false"${waiting}>切换网络</button>` : ""}</div></div>
+    <div class="pref-action">${!editor && needsConnection ? `<button type="button" class="btn small" data-lan-connect${waiting}>${retry ? "重试连接" : "启用直连"}</button>` : ""}
+      <input id="console-lan-enabled" class="pref-toggle" type="checkbox" role="switch" aria-describedby="console-lan-help"${(switching ?? data.lanEnabled) ? " checked" : ""}${waiting}></div>
+    ${data.warning && (!noDirectAddress || ui.networkEditor) ? `<small class="pref-detail access-warning" role="status">${e(data.warning)}</small>` : ""}
+    ${editor}</div>`;
+}
+
+function passwordRow(ui, waiting) {
+  const has = ui.data.hasPassword;
+  return `<div class="pref-row">
+    <div class="pref-info"><div class="pref-title">访问密码</div><div class="pref-description">${has ? "已设置，本机和局域网共用。" : "未设置，打开控制台即可进入。"}</div></div>
+    <div class="pref-action"><button type="button" class="btn small" id="console-password-edit" data-password-edit aria-expanded="${!!ui.passwordEditor}"${waiting}>${has ? "修改密码" : "设置密码"}</button></div>
+    ${ui.passwordEditor ? `<form class="pref-detail pref-editor" data-access-password-form>
+      <label for="console-new-password">${has ? "新密码" : "访问密码"}</label>
+      <div class="secret-input"><input type="password" id="console-new-password" autocomplete="new-password"${waiting}>
+        <button type="button" class="icon-btn" data-access-eye aria-label="显示访问密码" aria-pressed="false"${waiting}>${icon("eye")}</button></div>
+      <div class="pref-inline-actions"><button type="submit" class="btn primary small" data-password-save${!ui.password || ui.saving ? " disabled" : ""}>保存密码</button>
+        <button type="button" class="btn small" data-password-cancel${waiting}>取消</button>
+        ${has ? `<button type="button" class="btn link small" data-password-remove${waiting}>移除密码</button>` : ""}</div>
+    </form>` : ""}</div>`;
 }
 
 export function consoleAccessContent(app) {
@@ -31,38 +75,12 @@ export function consoleAccessContent(app) {
   if (!data) return ui?.error
     ? `<p class="form-error" role="alert">${e(ui.error)}</p><button type="button" class="btn small" data-access-reload>重新读取访问设置</button>`
     : '<p class="muted" role="status">正在读取控制台访问设置…</p>';
-  const network = networkState(ui);
   const waiting = ui.saving ? " disabled" : "";
-  const status = data.lanUrls.length ? "已开放" : data.lanEnabled ? "已启用，尚未监听" : "仅本机";
-  const options = data.interfaces.map(({ name, address }) =>
-    `<option value="${e(address)}"${address === network.address ? " selected" : ""}>${e(name)} · ${e(address)}</option>`).join("");
-  return `<div class="access-section">
-    <div class="startup-switch"><label for="console-lan-enabled">局域网访问</label>
-      <input id="console-lan-enabled" type="checkbox" role="switch" aria-describedby="console-lan-help"${network.lanEnabled ? " checked" : ""}${waiting}>
-      <small id="console-lan-help">允许同一网络的设备通过选定的网卡访问控制台。</small></div>
-    <dl class="access-addresses"><dt>当前状态</dt><dd>${status}</dd>
-      <dt>本机地址</dt><dd><code>${e(data.localUrl)}</code></dd>
-      ${data.lanUrls.length ? `<dt>局域网地址</dt><dd>${data.lanUrls.map(url => `<code>${e(url)}</code>`).join("")}</dd>` : ""}</dl>
-    ${data.warning ? `<p class="access-warning" role="status">${e(data.warning)}</p>` : ""}
-    ${network.lanEnabled ? `<label class="access-field" for="console-lan-address">监听网卡</label>
-      <select id="console-lan-address"${waiting}><option value="">请选择 Wi-Fi 或有线网卡</option>
-      ${network.address && !network.available ? `<option selected disabled value="${e(network.address)}">已保存或所选地址 · ${e(network.address)}（当前不可选）</option>` : ""}${options}</select>
-      ${!options ? '<small>当前没有可选的网卡地址。连接网络后可刷新概览。</small>' : ""}
-      ${!data.hasPassword ? '<small class="access-warning">能连到该地址的设备都可以免密码进入控制台。</small>' : ""}` : ""}
-    <div class="access-actions"><button type="button" class="btn small" id="console-lan-apply"${!network.canApply || ui.saving ? " disabled" : ""}>${network.retry ? "重试监听" : "应用局域网设置"}</button>
-      <small>保存后立即切换监听，WhaleLife 会继续运行。</small></div>
-  </div>
-  <form class="access-section" data-access-password-form>
-    <div class="access-heading"><label for="console-new-password">控制台访问密码</label><span class="badge${data.hasPassword ? " green" : ""}">${data.hasPassword ? "已设置" : "未设置"}</span></div>
-    <small>本机和局域网共用此密码。更改后需要重新进入控制台。</small>
-    <div class="secret-input"><input type="password" id="console-new-password" autocomplete="new-password" placeholder="${data.hasPassword ? "输入新密码" : "输入访问密码"}"${waiting}>
-      <button type="button" class="icon-btn" data-access-eye aria-label="显示访问密码" aria-pressed="false"${waiting}>${icon("eye")}</button></div>
-    <div class="access-actions"><button type="submit" class="btn small" data-password-save${!ui.password || ui.saving ? " disabled" : ""}>${data.hasPassword ? "修改密码" : "设置密码"}</button>
-      ${data.hasPassword ? `<button type="button" class="btn link small" data-password-remove${waiting}>移除密码</button>` : ""}</div>
-  </form>${ui.error ? `<p class="form-error" role="alert">${e(ui.error)}</p>` : ""}`;
+  return lanRow(ui, waiting) + passwordRow(ui, waiting) +
+    (ui.error ? `<p class="form-error" role="alert">${e(ui.error)}</p>` : "");
 }
 
-function redraw(app, ui) {
+function redraw(app, ui, nextFocus) {
   if (app.consoleAccess !== ui) return;
   const panel = app.content.querySelector(panelSelector);
   if (!panel) return;
@@ -70,7 +88,8 @@ function redraw(app, ui) {
   const focusId = focused?.id && panel.contains(focused) ? focused.id : "";
   panel.innerHTML = consoleAccessContent(app);
   bindControls(app, ui, panel);
-  if (focusId) panel.querySelector("#" + focusId)?.focus({ preventScroll: true });
+  const selector = nextFocus || (focusId && "#" + focusId);
+  if (selector) panel.querySelector(selector)?.focus?.({ preventScroll: true });
 }
 
 export function setStartupControlsBusy(app) {
@@ -92,7 +111,7 @@ async function read(app, ui) {
     const data = await api(endpoint);
     if (app.consoleAccess !== ui || ui.reading !== token) return;
     // Refresh the interfaces even while editing, but submit against the original revision.
-    if (ui.network || ui.password) data.revision = ui.data.revision;
+    if (ui.networkEditor || ui.password) data.revision = ui.data.revision;
     if (!ui.error && JSON.stringify(ui.data) === JSON.stringify(data)) return;
     ui.error = "";
     ui.data = data;
@@ -108,7 +127,7 @@ async function read(app, ui) {
 
 async function save(app, ui, patch) {
   if (ui.saving || app.pendingOpenBrowser !== undefined || app.consoleAccess !== ui) return;
-  ui.saving = true;
+  ui.saving = patch;
   setStartupControlsBusy(app);
   delete ui.reading;
   ui.error = "";
@@ -121,13 +140,14 @@ async function save(app, ui, patch) {
     if (app.state?.config?.revision === revision) app.state.config.revision = data.revision;
     if (Object.hasOwn(patch, "password")) {
       ui.password = "";
+      ui.passwordEditor = false;
       if (passwordChanged) {
         app.requireLogin(data.hasPassword ? "密码已保存，请输入新密码进入控制台。" : "密码已移除，请直接进入控制台。");
         return;
       }
       app.toast("密码设置已保存");
     } else {
-      delete ui.network;
+      ui.networkEditor = false;
       app.toast(data.warning || "局域网设置已生效", Boolean(data.warning));
     }
   } catch (error) {
@@ -157,23 +177,47 @@ function bindControls(app, ui, panel) {
     if (retry) retry.onclick = () => read(app, ui);
     return;
   }
-  const network = networkState(ui);
-  const toggle = field("#console-lan-enabled");
-  const select = field("#console-lan-address");
-  function changeNetwork(lanEnabled, address) {
-    ui.network = { lanEnabled, address };
-    if (lanEnabled === ui.data.lanEnabled && (!lanEnabled || address === ui.data.address)) delete ui.network;
-    redraw(app, ui);
+  function pickNetwork() {
+    ui.networkEditor = true;
+    redraw(app, ui, "#console-lan-address");
   }
-  toggle.onchange = () => changeNetwork(toggle.checked, network.address);
-  if (select) select.onchange = () => changeNetwork(true, select.value);
-  field("#console-lan-apply").onclick = () => {
-    if (!network.canApply) return;
-    const patch = { lanEnabled: network.lanEnabled };
-    if (network.lanEnabled && !network.retry) patch.address = network.address;
-    return save(app, ui, patch);
+  function connect() {
+    const address = preferredAddress(ui.data);
+    if (!address) return pickNetwork();
+    if (ui.data.lanEnabled && ui.data.address === address) return save(app, ui, { lanEnabled: true });
+    return save(app, ui, { lanEnabled: true, address });
+  }
+  const toggle = field("#console-lan-enabled");
+  toggle.onchange = () => toggle.checked ? connect() : save(app, ui, { lanEnabled: false });
+  const direct = field("[data-lan-connect]");
+  if (direct) direct.onclick = connect;
+  const change = field("[data-network-edit]");
+  if (change) change.onclick = pickNetwork;
+  const select = field("#console-lan-address");
+  if (select) {
+    select.onchange = () => {
+      if (ui.data.interfaces.some(item => item.address === select.value))
+        return save(app, ui, { lanEnabled: true, address: select.value });
+    };
+    field("[data-network-cancel]").onclick = () => {
+      ui.networkEditor = false;
+      redraw(app, ui, "#console-lan-enabled");
+    };
+  }
+
+  function closePassword() {
+    ui.password = "";
+    ui.passwordEditor = false;
+    redraw(app, ui, "#console-password-edit");
+  }
+  field("[data-password-edit]").onclick = () => {
+    if (ui.passwordEditor) return closePassword();
+    ui.passwordEditor = true;
+    redraw(app, ui, "#console-new-password");
   };
   const password = field("#console-new-password");
+  if (!password) return;
+  field("[data-password-cancel]").onclick = closePassword;
   const submit = field("[data-password-save]");
   password.value = ui.password;
   password.oninput = () => {
