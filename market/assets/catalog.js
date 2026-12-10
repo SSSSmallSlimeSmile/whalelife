@@ -460,17 +460,27 @@ window.WHALELIFE_CATALOG = {
     },
     {
       "id": "discord",
-      "version": "0.7.0",
+      "version": "0.7.1",
       "name": "Discord 文字聊天",
       "author": "Tawake1",
       "description": "在 Discord 私信、频道和讨论串中聊天，支持引用回复、绑定网页会话、暂停频道和可选识图，也支持私信语音和指定频道的语音通话。",
       "repository": "https://github.com/Tawake1/whalelife-plugin-discord",
-      "installation": "https://github.com/Tawake1/whalelife-plugin-discord/blob/8749a1f10349153aedfe355afe38d7984a5b69aa/README.md#安装",
+      "installation": "https://github.com/Tawake1/whalelife-plugin-discord/blob/ebd2014bc4e76e7eb6446af50f1296c2f3cfca53/README.md#安装",
       "feedback": "https://github.com/Tawake1/whalelife-plugin-discord/issues",
       "dependencies": [],
       "collected": "2026-11-23",
       "stars": 0,
       "verifiedReleases": [
+        {
+          "version": "0.7.1",
+          "hostRange": "0.1.1",
+          "platform": "win32",
+          "arch": "x64",
+          "dependencies": {},
+          "assetUrl": "https://github.com/Tawake1/whalelife-plugin-discord/releases/download/v0.7.1/discord-0.7.1.wlpkg.gz",
+          "sizeBytes": 5844212,
+          "sha256": "bb66289af3eded8aac08e0685339fb6d8cdd05af3dff99440d80482ac12db9aa"
+        },
         {
           "version": "0.7.0",
           "hostRange": "0.1.1",
