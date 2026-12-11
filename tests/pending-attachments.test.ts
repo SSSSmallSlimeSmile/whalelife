@@ -10,7 +10,7 @@ import vm from "node:vm";
 const raw = readFileSync(new URL("../core/ui/app.js", import.meta.url), "utf8");
 const source = raw.slice(raw.indexOf("const $ ="), raw.indexOf("const app = new ConsoleApp();"));
 const image = { mimeType: "image/png", dataUrl: "data:image/png;base64,AA==" };
-type HistoryRow = { id?: string; type: string; role: string; text: string };
+type HistoryRow = { id?: string; type: string; role: string; text: string; external_message_id?: string };
 
 function openPage(storage = new Map<string, string>()) {
   const sent: Record<string, unknown>[] = [];
@@ -93,7 +93,8 @@ test("a disconnected image stays out of later text sends until explicitly restor
   app.sendMessage();
   assert.equal(sent[1].text, "纯文字");
   assert.equal(Object.hasOwn(sent[1], "images"), false);
-  app.chatWS.onmessage({ data: JSON.stringify({ type: "done" }) });
+  assert.notEqual(sent[0].clientMessageId, sent[1].clientMessageId);
+  app.chatWS.onmessage({ data: JSON.stringify({ type: "done", clientMessageId: sent[1].clientMessageId }) });
   assert.equal(app.state.pendingAttachmentsBySession.A.images[0], image);
 
   nodes.get("pending-attachments")!.querySelector("[data-restore-attachments]")!.onclick!();
@@ -102,14 +103,15 @@ test("a disconnected image stays out of later text sends until explicitly restor
   assert.equal(nodes.has("pending-attachments"), false);
 });
 
-test("a full refresh recovers an unsaved image and confirms it only after a new row lands", async () => {
+test("a full refresh recovers an unsaved image and confirms it only when its ID appears in history", async () => {
   const storage = new Map<string, string>();
   const first = openPage(storage);
   first.history.push({ id: "m1", type: "message", role: "user", text: "" });
   await first.app.syncSession({ id: "A" }, { adopt: true });
   disconnectWithImage(first);
-  // 发送那一刻最后一条用户消息是 m1；重连后历史里还是它，说明这轮没落库
-  assert.equal(first.app.state.pendingAttachmentsBySession.A.anchorId, "m1");
+  const clientId = String(first.sent[0].clientMessageId);
+  assert.match(clientId, /^web_[A-Za-z0-9_-]{4,40}$/);
+  assert.equal(first.app.state.pendingAttachmentsBySession.A.clientId, clientId);
 
   const { app, nodes, history } = openPage(storage);
   history.push({ id: "m1", type: "message", role: "user", text: "" });
@@ -121,7 +123,11 @@ test("a full refresh recovers an unsaved image and confirms it only after a new 
   assert.equal(app.composerImages().length, 0);
   assert.equal(nodes.has("pending-attachments"), true);
 
-  history.push({ id: "m2", type: "message", role: "user", text: "" });
+  history.push({ id: "m2", type: "message", role: "user", text: "", external_message_id: "web_other" });
+  await app.syncSession({ id: "A" }, { adopt: true });
+  assert.equal(app.state.pendingAttachmentsBySession.A.clientId, clientId);
+
+  history.push({ id: "m3", type: "message", role: "user", text: "[[img:upload.png]]", external_message_id: clientId });
   await app.syncSession({ id: "A" }, { adopt: true });
   assert.equal(app.state.pendingAttachmentsBySession.A, undefined);
   assert.equal(nodes.has("pending-attachments"), false);
@@ -134,8 +140,6 @@ test("an older lookalike message in history does not confirm a new image send", 
   // 先发过一次同样的话、已经落库；这次再发同样的话 + 新图，断线
   first.history.push({ id: "old-1", type: "message", role: "user", text: "看一下" });
   first.history.push({ id: "old-2", type: "message", role: "assistant", text: "好" });
-  await first.app.syncSession({ id: "A" }, { adopt: true });
-
   const { app, input } = first;
   input.value = "看一下";
   app.state.pendingImages.push(image);
@@ -188,4 +192,34 @@ test("an error keeps attachments explicit and a storage overflow keeps the notic
   refreshed.app.renderPendingImages();
   assert.equal(refreshed.app.state.pendingAttachmentsBySession.A.images.length, 0);
   assert.equal(refreshed.nodes.get("pending-attachments")?.textContent, "上次有一轮附件没确认，去历史里看看");
+});
+
+test("a message from another channel in the same session does not confirm an image send", async () => {
+  const storage = new Map<string, string>();
+  const first = openPage(storage);
+  disconnectWithImage(first);
+  const clientId = String(first.sent[0].clientMessageId);
+
+  const { app, nodes, history } = openPage(storage);
+  // 网页这张图没送达；同一会话里另一个入口（QQ 或别的网页窗口）发来一句普通文字，不带 clientId
+  history.push({ id: "q1", type: "message", role: "user", text: "在吗" });
+  history.push({ id: "q2", type: "message", role: "assistant", text: "在" });
+  await app.syncSession({ id: "A" }, { adopt: true });
+  // 会话里多了一条用户消息，但证明不了这张图送到了，待确认必须留着
+  assert.equal(app.state.pendingAttachmentsBySession.A.clientId, clientId);
+  assert.equal(nodes.has("pending-attachments"), true);
+});
+
+test("a pending record from before the client id era waits for the user instead of matching text", async () => {
+  const storage = new Map<string, string>();
+  storage.set("pending-attachments", JSON.stringify({
+    A: { text: "看一下", images: [image], at: Date.now(), anchorId: "m1" },
+  }));
+  const { app, nodes, history } = openPage(storage);
+  history.push({ id: "m1", type: "message", role: "user", text: "看一下" });
+  history.push({ id: "m2", type: "message", role: "user", text: "看一下" });
+  await app.syncSession({ id: "A" }, { adopt: true });
+  // 老记录没有 clientId，历史里再有同样的话也不认，留给用户自己点恢复或丢弃
+  assert.equal(app.state.pendingAttachmentsBySession.A.images[0].dataUrl, image.dataUrl);
+  assert.equal(nodes.has("pending-attachments"), true);
 });

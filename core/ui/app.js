@@ -522,22 +522,9 @@ class ConsoleApp {
       if (message.role === "assistant" && reasoningById.has(message.id)) message.reasoning = reasoningById.get(message.id);
     }
     const pending = this.state.pendingAttachmentsBySession?.[id];
-    if (pending) {
-      // 历史里有同样的话，不能证明「本次这张图」送到了——可能就是上次那条。
-      // 发送时记了那一刻最后一条用户消息的 id，只有历史里多出一条新的才算落库。勘 2026-12-11
-      const lastUser = [...this.state.messages].reverse().find(message => message.role === "user");
-      if (pending.anchorId === undefined) {
-        const history = pending.text === "" ? this.state.messages.slice(-8) : this.state.messages;
-        if (history.some(message => message.role === "user" && message.text === pending.text))
-          this.clearPendingAttachments(id);
-      } else if (
-        lastUser &&
-        lastUser.id !== pending.anchorId &&
-        (pending.text === "" || lastUser.text === pending.text)
-      ) {
-        this.clearPendingAttachments(id);
-      }
-    }
+    if (pending?.clientId &&
+        this.state.messages.some((message) => message.role === "user" && message.external_message_id === pending.clientId))
+      this.clearPendingAttachments(id);
     this.renderPendingImages();
 
 
@@ -1368,6 +1355,12 @@ class ConsoleApp {
           // 不按此刻开着的那个——中途切走再切回来，不然会删错。勘 2026-12-09
           const sid = sent?.session || this.state.session;
           if (this.state.sessionNotice) delete this.state.sessionNotice[sid];
+          // 回执必须对应待确认的那次发送。
+          if (sent?.clientId && data.clientMessageId === sent.clientId &&
+              this.state.pendingAttachmentsBySession[sid]?.clientId === sent.clientId) {
+            this.clearPendingAttachments(sid);
+            if (sid === this.state.session) this.renderPendingAttachments();
+          }
         }
         if (data.type === "error") {
           const pending = this.pendingSend;
@@ -1496,9 +1489,9 @@ class ConsoleApp {
   }
   rememberPendingAttachments(pending) {
     if (!pending?.images.length) return;
-    const { session, text, images, anchorId } = pending;
-    // anchorId 要跟着一起存：重连后靠它认历史里那条是不是本次这条。勘 2026-12-11
-    this.state.pendingAttachmentsBySession[session] = { text, images, at: Date.now(), anchorId };
+    const { session, text, images, clientId } = pending;
+    // 重连后用本次发送的 clientId 与历史记录核对。
+    this.state.pendingAttachmentsBySession[session] = { text, images, at: Date.now(), clientId };
     this.savePendingAttachments();
     if (session === this.state.session) this.renderPendingImages();
   }
@@ -1590,11 +1583,10 @@ class ConsoleApp {
       this.renderMessages();
       return;
     }
-    // 发之前先记下这一刻最后一条用户消息的 id，重连后靠它认「历史里是不是真多了一条」勘 2026-12-11
-    const lastUserBefore = [...this.state.messages].reverse().find(message => message.role === "user");
+    const clientId = "web_" + Date.now().toString(36) + Math.random().toString(36).slice(2, 10);
     this.state.messages.push({ role: "user", text, images: images.map((image) => image.dataUrl) });
     // 记下这一条，服务端没接住时好把原文放回输入框
-    this.pendingSend = { text, images, index: this.state.messages.length - 1, session: this.state.session, anchorId: lastUserBefore?.id ?? null };
+    this.pendingSend = { text, images, index: this.state.messages.length - 1, session: this.state.session, clientId };
     this.state.chatBusy = true;
     this.state.chatDraft = "";
     this.state.pendingImages = [];
@@ -1606,6 +1598,7 @@ class ConsoleApp {
       JSON.stringify({
         session: this.state.session,
         expectedSession: this.state.session,
+        clientMessageId: clientId,
         text,
         persona: this.state.status.persona,
         ...(images.length

@@ -510,6 +510,7 @@ export class Sessions {
         role: "user",
         text,
         ts: receivedAt,
+        ...(input?.messageId ? { external_message_id: input.messageId } : {}),
         ...context,
       };
       if (!transient) {

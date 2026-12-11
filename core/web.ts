@@ -852,7 +852,9 @@ export async function startWeb(config: any, services: any, runtime: any) {
             ? [typed.trim(), ...images.map((image) => "[[img:" + image.path + "]]")].filter(Boolean).join("\n")
             : typed;
           inbox = new TurnInput({
-            messageId: "web_" + randomBytes(8).toString("hex"),
+            messageId: typeof data.clientMessageId === "string" && /^web_[A-Za-z0-9_-]{4,40}$/.test(data.clientMessageId)
+              ? data.clientMessageId
+              : "web_" + randomBytes(8).toString("hex"),
             text: marked,
             receivedAt: new Date().toISOString(),
             timezone: timezone(config.timezone),
@@ -886,7 +888,7 @@ export async function startWeb(config: any, services: any, runtime: any) {
           inbox?.closeInput();
           if (turnId) webInboxes.delete(turnId);
         }
-        send({ type: "done", messageId: inbox.assistantMessageId });
+        send({ type: "done", messageId: inbox.assistantMessageId, clientMessageId: inbox.messageId });
       } catch (error: any) {
         logger.error("聊天失败", { error, entered });
         send({
