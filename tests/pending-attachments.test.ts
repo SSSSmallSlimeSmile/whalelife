@@ -10,6 +10,7 @@ import vm from "node:vm";
 const raw = readFileSync(new URL("../core/ui/app.js", import.meta.url), "utf8");
 const source = raw.slice(raw.indexOf("const $ ="), raw.indexOf("const app = new ConsoleApp();"));
 const image = { mimeType: "image/png", dataUrl: "data:image/png;base64,AA==" };
+const second = { mimeType: "image/png", dataUrl: "data:image/png;base64,BB==" };
 type HistoryRow = { id?: string; type: string; role: string; text: string; external_message_id?: string };
 
 function openPage(storage = new Map<string, string>()) {
@@ -20,13 +21,13 @@ function openPage(storage = new Map<string, string>()) {
     value = "";
     disabled = false;
     textContent = "";
-    actions = new Map<string, { onclick?: () => void }>();
+    innerHTML = "";
+    onclick?: (event: unknown) => void;
+    dataset: Record<string, string> = {};
     addEventListener() {}
     querySelectorAll() { return []; }
-    querySelector(selector: string) {
-      if (!this.actions.has(selector)) this.actions.set(selector, {});
-      return this.actions.get(selector);
-    }
+    contains() { return false; }
+    querySelector() { return {}; }
     before(element: FakeElement) { nodes.set(element.id, element); }
     remove() { nodes.delete(this.id); }
   }
@@ -68,24 +69,31 @@ function openPage(storage = new Map<string, string>()) {
   app.state.config = { personas: [], models: [{ id: "m", enabled: true }], bindings: { chat: "m" } };
   app.state.status = { persona: "p" };
   app.renderMessages = () => {};
+  app.toast = () => {};
   app.connect("chat");
   const input = nodes.get("chat-input")!;
   return { app, input, sent, nodes, history };
 }
 
-function disconnectWithImage(page: ReturnType<typeof openPage>, text = "") {
+function disconnectWithImage(page: ReturnType<typeof openPage>, text = "", pic = image) {
   const { app, input } = page;
   input.value = text;
-  app.state.pendingImages.push(image);
+  app.state.pendingImages.push(pic);
   app.sendMessage();
   app.chatWS.onclose();
+}
+
+function rounds(app: { state: { pendingAttachmentsBySession: Record<string, unknown[]> } }, session = "A") {
+  return (app.state.pendingAttachmentsBySession[session] || []) as {
+    text: string; images: typeof image[]; at: number; clientId: string | null;
+  }[];
 }
 
 test("a disconnected image stays out of later text sends until explicitly restored", () => {
   const page = openPage();
   disconnectWithImage(page);
   const { app, input, sent, nodes } = page;
-  assert.equal(app.state.pendingAttachmentsBySession.A.images[0], image);
+  assert.equal(rounds(app)[0].images[0], image);
   assert.equal(app.composerImages().length, 0);
 
   app.connect("chat");
@@ -95,9 +103,10 @@ test("a disconnected image stays out of later text sends until explicitly restor
   assert.equal(Object.hasOwn(sent[1], "images"), false);
   assert.notEqual(sent[0].clientMessageId, sent[1].clientMessageId);
   app.chatWS.onmessage({ data: JSON.stringify({ type: "done", clientMessageId: sent[1].clientMessageId }) });
-  assert.equal(app.state.pendingAttachmentsBySession.A.images[0], image);
+  // 后面那轮纯文字成功，不该清掉前面那轮没确认的图
+  assert.equal(rounds(app)[0].images[0], image);
 
-  nodes.get("pending-attachments")!.querySelector("[data-restore-attachments]")!.onclick!();
+  app.restorePendingRound("A", app.pendingRoundKey(rounds(app)[0], 0));
   assert.equal(app.composerImages()[0], image);
   assert.equal(app.state.pendingAttachmentsBySession.A, undefined);
   assert.equal(nodes.has("pending-attachments"), false);
@@ -111,21 +120,21 @@ test("a full refresh recovers an unsaved image and confirms it only when its ID 
   disconnectWithImage(first);
   const clientId = String(first.sent[0].clientMessageId);
   assert.match(clientId, /^web_[A-Za-z0-9_-]{4,40}$/);
-  assert.equal(first.app.state.pendingAttachmentsBySession.A.clientId, clientId);
+  assert.equal(rounds(first.app)[0].clientId, clientId);
 
   const { app, nodes, history } = openPage(storage);
   history.push({ id: "m1", type: "message", role: "user", text: "" });
   history.push(...Array.from({ length: 8 }, (_, i) => ({ id: "r" + i, type: "message", role: "assistant", text: "回复" })));
 
   await app.syncSession({ id: "A" }, { adopt: true });
-  assert.equal(app.state.pendingAttachmentsBySession.A.images[0].dataUrl, image.dataUrl);
-  assert.equal(app.state.pendingAttachmentsBySession.A.images[0].mimeType, image.mimeType);
+  assert.equal(rounds(app)[0].images[0].dataUrl, image.dataUrl);
+  assert.equal(rounds(app)[0].images[0].mimeType, image.mimeType);
   assert.equal(app.composerImages().length, 0);
   assert.equal(nodes.has("pending-attachments"), true);
 
   history.push({ id: "m2", type: "message", role: "user", text: "", external_message_id: "web_other" });
   await app.syncSession({ id: "A" }, { adopt: true });
-  assert.equal(app.state.pendingAttachmentsBySession.A.clientId, clientId);
+  assert.equal(rounds(app)[0].clientId, clientId);
 
   history.push({ id: "m3", type: "message", role: "user", text: "[[img:upload.png]]", external_message_id: clientId });
   await app.syncSession({ id: "A" }, { adopt: true });
@@ -137,7 +146,6 @@ test("a full refresh recovers an unsaved image and confirms it only when its ID 
 test("an older lookalike message in history does not confirm a new image send", async () => {
   const storage = new Map<string, string>();
   const first = openPage(storage);
-  // 先发过一次同样的话、已经落库；这次再发同样的话 + 新图，断线
   first.history.push({ id: "old-1", type: "message", role: "user", text: "看一下" });
   first.history.push({ id: "old-2", type: "message", role: "assistant", text: "好" });
   const { app, input } = first;
@@ -152,27 +160,25 @@ test("an older lookalike message in history does not confirm a new image send", 
 
   await reloaded.syncSession({ id: "A" }, { adopt: true });
   // 历史里那条「看一下」是上一次的，不能当成这次送到了
-  assert.equal(reloaded.state.pendingAttachmentsBySession.A.images[0].dataUrl, image.dataUrl);
+  assert.equal(rounds(reloaded)[0].images[0].dataUrl, image.dataUrl);
   assert.equal(nodes.has("pending-attachments"), true);
 });
 
 test("restoring pending images keeps the ones that do not fit", () => {
   const { app, nodes } = openPage();
-  const second = { mimeType: "image/png", dataUrl: "data:image/png;base64,BB==" };
-  app.state.pendingAttachmentsBySession.A = { text: "x", images: [image, second], at: Date.now(), anchorId: null };
-  app.toast = () => {};
+  app.state.pendingAttachmentsBySession.A = [{ text: "x", images: [image, second], at: Date.now(), clientId: "web_round1" }];
   for (let i = 0; i < 3; i += 1)
     app.state.pendingImages.push({ mimeType: "image/png", dataUrl: "data:image/png;base64,CC" + i + "==" });
 
   app.renderPendingAttachments();
-  nodes.get("pending-attachments")!.querySelector("[data-restore-attachments]")!.onclick!();
+  app.restorePendingRound("A", "web_round1");
   // 四个位置只剩一个：恢复第一张，第二张必须还留着
   assert.equal(app.state.pendingImages.at(-1)!.dataUrl, image.dataUrl);
-  assert.equal(app.state.pendingAttachmentsBySession.A.images.length, 1);
-  assert.equal(app.state.pendingAttachmentsBySession.A.images[0].dataUrl, second.dataUrl);
+  assert.equal(rounds(app)[0].images.length, 1);
+  assert.equal(rounds(app)[0].images[0].dataUrl, second.dataUrl);
 
   app.state.pendingImages = [];
-  nodes.get("pending-attachments")!.querySelector("[data-restore-attachments]")!.onclick!();
+  app.restorePendingRound("A", "web_round1");
   assert.equal(app.state.pendingAttachmentsBySession.A, undefined);
   assert.equal(app.composerImages().length, 1);
 });
@@ -183,15 +189,18 @@ test("an error keeps attachments explicit and a storage overflow keeps the notic
   const largeImage = { ...image, dataUrl: image.dataUrl + "A".repeat(4 * 1024 * 1024) };
   app.state.pendingImages.push(largeImage);
   app.sendMessage();
-  app.toast = () => {};
   app.chatWS.onmessage({ data: JSON.stringify({ type: "error", entered: false, error: "失败" }) });
-  assert.equal(app.state.pendingAttachmentsBySession.A.images[0], largeImage);
+  assert.equal(rounds(app)[0].images[0], largeImage);
   assert.equal(app.composerImages().length, 0);
 
   const refreshed = openPage(storage);
   refreshed.app.renderPendingImages();
-  assert.equal(refreshed.app.state.pendingAttachmentsBySession.A.images.length, 0);
-  assert.equal(refreshed.nodes.get("pending-attachments")?.textContent, "上次有一轮附件没确认，去历史里看看");
+  // 超限只丢图，不丢这条记录：横幅还在，只是没有缩略图
+  assert.equal(rounds(refreshed.app)[0].images.length, 0);
+  assert.equal(refreshed.nodes.has("pending-attachments"), true);
+  assert.match(refreshed.nodes.get("pending-attachments")!.innerHTML, /附件没确认/);
+  // 图没了也得留「丢弃」，不然这条横幅永远清不掉
+  assert.match(refreshed.nodes.get("pending-attachments")!.innerHTML, /data-pending-action="discard"/);
 });
 
 test("a message from another channel in the same session does not confirm an image send", async () => {
@@ -206,7 +215,7 @@ test("a message from another channel in the same session does not confirm an ima
   history.push({ id: "q2", type: "message", role: "assistant", text: "在" });
   await app.syncSession({ id: "A" }, { adopt: true });
   // 会话里多了一条用户消息，但证明不了这张图送到了，待确认必须留着
-  assert.equal(app.state.pendingAttachmentsBySession.A.clientId, clientId);
+  assert.equal(rounds(app)[0].clientId, clientId);
   assert.equal(nodes.has("pending-attachments"), true);
 });
 
@@ -220,6 +229,74 @@ test("a pending record from before the client id era waits for the user instead 
   history.push({ id: "m2", type: "message", role: "user", text: "看一下" });
   await app.syncSession({ id: "A" }, { adopt: true });
   // 老记录没有 clientId，历史里再有同样的话也不认，留给用户自己点恢复或丢弃
-  assert.equal(app.state.pendingAttachmentsBySession.A.images[0].dataUrl, image.dataUrl);
+  assert.equal(rounds(app)[0].images[0].dataUrl, image.dataUrl);
   assert.equal(nodes.has("pending-attachments"), true);
+});
+
+test("two failed image sends in one session keep both rounds", () => {
+  const page = openPage();
+  const { app, input, nodes } = page;
+  // 第一轮带图，断线
+  disconnectWithImage(page, "第一轮");
+  const firstId = rounds(app)[0].clientId;
+  // 第二轮也带图，也断了
+  app.connect("chat");
+  input.value = "第二轮";
+  app.state.pendingImages.push(second);
+  app.sendMessage();
+  app.chatWS.onclose();
+
+  const list = rounds(app);
+  assert.equal(list.length, 2);
+  assert.equal(list[0].images[0], image);
+  assert.equal(list[1].images[0], second);
+  // 第二轮不能盖掉第一轮
+  assert.notEqual(list[0].clientId, list[1].clientId);
+
+  app.renderPendingAttachments();
+  assert.equal(nodes.has("pending-attachments"), true);
+  assert.equal((nodes.get("pending-attachments")!.innerHTML.match(/data-pending-round=/g) || []).length, 2);
+
+  // 恢复第一轮：第二轮必须还在
+  app.restorePendingRound("A", String(firstId));
+  assert.equal(app.composerImages().length, 1);
+  const left = rounds(app);
+  assert.equal(left.length, 1);
+  assert.equal(left[0].images[0], second);
+});
+
+test("the same round reported twice stays a single record", () => {
+  const page = openPage();
+  const { app } = page;
+  disconnectWithImage(page, "同一轮");
+  const clientId = rounds(app)[0].clientId;
+  // 同一轮先 error 再 onclose，两条回调都记一次
+  app.rememberPendingAttachments({ session: "A", text: "同一轮", images: [image], clientId });
+  const list = rounds(app);
+  assert.equal(list.length, 1);
+  assert.equal(list[0].clientId, clientId);
+});
+
+test("only the round whose ID shows up in history is cleared", async () => {
+  const storage = new Map<string, string>();
+  const first = openPage(storage);
+  disconnectWithImage(first, "第一轮");
+  const firstId = String(rounds(first.app)[0].clientId);
+  first.app.connect("chat");
+  first.input.value = "第二轮";
+  first.app.state.pendingImages.push(second);
+  first.app.sendMessage();
+  first.app.chatWS.onclose();
+  const secondId = String(rounds(first.app)[1].clientId);
+  assert.notEqual(firstId, secondId);
+
+  const { app, history } = openPage(storage);
+  history.push({ id: "u1", type: "message", role: "user", text: "第一轮", external_message_id: firstId });
+  await app.syncSession({ id: "A" }, { adopt: true });
+  // 第一轮落库了，第二轮还在
+  const left = rounds(app);
+  assert.equal(left.length, 1);
+  assert.equal(left[0].clientId, secondId);
+  // 跨页面读回来是序列化过的，比内容不比对象
+  assert.equal(left[0].images[0].dataUrl, second.dataUrl);
 });

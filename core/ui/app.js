@@ -40,14 +40,20 @@ const $ = (id) => document.getElementById(id);
 const pinStorageKey = "whalelife.sidebar.pinnedPlugins";
 const pendingAttachmentsKey = "pending-attachments";
 const pendingAttachmentsLimit = 4 * 1024 * 1024;
+// 一个会话里最多挂几轮没确认的附件。后一轮失败不能盖掉前一轮。勘 2026-12-11
+const pendingAttachmentsPerSession = 5;
 function readPendingAttachments() {
   const entries = Object.create(null);
   try {
     const stored = JSON.parse(sessionStorage.getItem(pendingAttachmentsKey) || "{}");
-    for (const [id, entry] of Object.entries(stored)) {
-      if (typeof entry?.text === "string" && Array.isArray(entry.images) &&
-          entry.images.every(image => typeof image?.dataUrl === "string" && typeof image.mimeType === "string"))
-        entries[id] = entry;
+    const usable = (entry) =>
+      typeof entry?.text === "string" &&
+      Array.isArray(entry.images) &&
+      entry.images.every(image => typeof image?.dataUrl === "string" && typeof image?.mimeType === "string");
+    for (const [id, value] of Object.entries(stored)) {
+      // 一个会话可以挂多轮：新的存数组，老版本只存一条，读的时候归一成数组。
+      const list = (Array.isArray(value) ? value : [value]).filter(usable);
+      if (list.length) entries[id] = list;
     }
   } catch {}
   return entries;
@@ -521,10 +527,12 @@ class ConsoleApp {
     for (const message of this.state.messages) {
       if (message.role === "assistant" && reasoningById.has(message.id)) message.reasoning = reasoningById.get(message.id);
     }
-    const pending = this.state.pendingAttachmentsBySession?.[id];
-    if (pending?.clientId &&
-        this.state.messages.some((message) => message.role === "user" && message.external_message_id === pending.clientId))
-      this.clearPendingAttachments(id);
+    // 每一轮各自核对：哪一轮的 id 出现在历史里就清哪一轮，别的轮次不受牵连。勘 2026-12-11
+    const landed = new Set(this.state.messages
+      .filter((message) => message.role === "user" && message.external_message_id)
+      .map((message) => message.external_message_id));
+    for (const entry of [...(this.state.pendingAttachmentsBySession?.[id] || [])])
+      if (entry.clientId && landed.has(entry.clientId)) this.clearPendingAttachments(id, entry.clientId);
     this.renderPendingImages();
 
 
@@ -1356,10 +1364,12 @@ class ConsoleApp {
           const sid = sent?.session || this.state.session;
           if (this.state.sessionNotice) delete this.state.sessionNotice[sid];
           // 回执必须对应待确认的那次发送。
-          if (sent?.clientId && data.clientMessageId === sent.clientId &&
-              this.state.pendingAttachmentsBySession[sid]?.clientId === sent.clientId) {
-            this.clearPendingAttachments(sid);
-            if (sid === this.state.session) this.renderPendingAttachments();
+          if (sent?.clientId && data.clientMessageId === sent.clientId) {
+            const rounds = this.state.pendingAttachmentsBySession[sid] || [];
+            if (rounds.some((entry) => entry.clientId === sent.clientId)) {
+              this.clearPendingAttachments(sid, sent.clientId);
+              if (sid === this.state.session) this.renderPendingAttachments();
+            }
           }
         }
         if (data.type === "error") {
@@ -1490,32 +1500,76 @@ class ConsoleApp {
   rememberPendingAttachments(pending) {
     if (!pending?.images.length) return;
     const { session, text, images, clientId } = pending;
-    // 重连后用本次发送的 clientId 与历史记录核对。
-    this.state.pendingAttachmentsBySession[session] = { text, images, at: Date.now(), clientId };
+    const list = (this.state.pendingAttachmentsBySession[session] ||= []);
+    const entry = { text, images, at: Date.now(), clientId: clientId || null };
+    // 同一轮会回调两次（先 error 再 onclose），按 clientId 认成同一条；
+    // 不同轮各占一条，谁也不盖谁。勘 2026-12-11
+    const seat = clientId ? list.findIndex((item) => item.clientId === clientId) : -1;
+    if (seat >= 0) list[seat] = entry;
+    else list.push(entry);
+    while (list.length > pendingAttachmentsPerSession) list.shift();
     this.savePendingAttachments();
-    if (session === this.state.session) this.renderPendingImages();
+    if (session === this.state.session) this.renderPendingAttachments();
   }
   savePendingAttachments() {
     const entries = this.state.pendingAttachmentsBySession;
     try {
       let serialized = JSON.stringify(entries);
       if (new TextEncoder().encode(serialized).length > pendingAttachmentsLimit) {
+        // 超限时只留文字线索；每一轮都留一条，别让后面的把前面的挤掉。
         serialized = JSON.stringify(Object.fromEntries(Object.entries(entries).map(
-          ([id, { text, at }]) => [id, { text, images: [], at }],
+          ([id, list]) => [id, list.map(({ text, at, clientId }) => ({ text, images: [], at, clientId }))],
         )));
       }
       sessionStorage.setItem(pendingAttachmentsKey, serialized);
     } catch {}
   }
-  clearPendingAttachments(session) {
-    delete this.state.pendingAttachmentsBySession[session];
+  pendingRoundKey(entry, index) {
+    return entry?.clientId || "idx" + index;
+  }
+  // 按轮次清；不传 key 就整会话清。勘 2026-12-11
+  clearPendingAttachments(session, key) {
+    const list = this.state.pendingAttachmentsBySession[session];
+    if (!list) return;
+    if (key === undefined) delete this.state.pendingAttachmentsBySession[session];
+    else {
+      const left = list.filter((entry, index) => this.pendingRoundKey(entry, index) !== key);
+      if (left.length) this.state.pendingAttachmentsBySession[session] = left;
+      else delete this.state.pendingAttachmentsBySession[session];
+    }
     this.savePendingAttachments();
+  }
+  // 把某一轮待确认的图放回待发区，放不下的留在原处。勘 2026-12-11
+  restorePendingRound(session, key) {
+    const list = this.state.pendingAttachmentsBySession[session] || [];
+    const pending = list.find((entry, index) => this.pendingRoundKey(entry, index) === key);
+    if (!pending) return;
+    const room = Math.max(0, 4 - this.state.pendingImages.length);
+    const back = pending.images.slice(0, room);
+    const left = pending.images.slice(room);
+    this.state.pendingImages.push(...back);
+    if (left.length) {
+      pending.images = left;
+      this.savePendingAttachments();
+      this.renderPendingImages();
+      this.renderPendingAttachments();
+      this.toast(`一次最多发送 4 张图片，先恢复 ${back.length} 张，还剩 ${left.length} 张留在这里`, true);
+      return;
+    }
+    this.clearPendingAttachments(session, key);
+    this.renderPendingImages();
+    this.renderPendingAttachments();
+  }
+  discardPendingRound(session, key) {
+    this.clearPendingAttachments(session, key);
+    this.renderPendingImages();
+    this.renderPendingAttachments();
   }
   renderPendingAttachments() {
     const session = this.state.session;
-    const pending = this.state.pendingAttachmentsBySession[session];
+    const list = this.state.pendingAttachmentsBySession[session] || [];
     let banner = $("pending-attachments");
-    if (!pending) {
+    if (!list.length) {
       banner?.remove?.();
       return;
     }
@@ -1526,37 +1580,34 @@ class ConsoleApp {
       banner.id = "pending-attachments";
       input.before(banner);
     }
-    const { images } = pending;
-    if (!images.length) {
-      banner.textContent = "上次有一轮附件没确认，去历史里看看";
-      return;
-    }
-    banner.innerHTML = `<p>上次那轮的 ${images.length} 张图还没确认，点下面「恢复」或「丢弃」</p>
-      <div class="composer-images">${images.map(image =>
-        `<figure class="pending-image"><img src="${e(image.dataUrl)}" alt="待确认图片"></figure>`,
-      ).join("")}</div>
-      <button type="button" class="btn small" data-restore-attachments>恢复</button>
-      <button type="button" class="btn small" data-discard-attachments>丢弃</button>`;
-    const discard = () => {
-      this.clearPendingAttachments(session);
-      this.renderPendingImages();
-    };
-    banner.querySelector("[data-discard-attachments]").onclick = discard;
-    banner.querySelector("[data-restore-attachments]").onclick = () => {
-      const room = Math.max(0, 4 - this.state.pendingImages.length);
-      const back = images.slice(0, room);
-      const left = images.slice(room);
-      this.state.pendingImages.push(...back);
-      // 放不下的那些留在待确认里，不能跟着整条记录一起清掉。勘 2026-12-11
-      if (left.length) {
-        pending.images = left;
-        this.savePendingAttachments();
-        this.renderPendingImages();
-        this.renderPendingAttachments();
-        this.toast(`一次最多发送 4 张图片，先恢复 ${back.length} 张，还剩 ${left.length} 张留在这里`, true);
-        return;
-      }
-      discard();
+    banner.innerHTML = list.map((pending, index) => {
+      const key = this.pendingRoundKey(pending, index);
+      const when = list.length > 1
+        ? (index === list.length - 1 ? "最近那一轮" : "更早的一轮")
+        : "上次那一轮";
+      if (!pending.images.length)
+        // 存储超限时图被丢了、线索还在：这里也得给「丢弃」，不然这条永远清不掉。勘 2026-12-11
+        return `<section class="pending-round" data-pending-round="${e(key)}">
+        <p class="pending-note">${when}的附件没确认，去历史里看看</p>
+        <button type="button" class="btn small" data-pending-action="discard" data-pending-key="${e(key)}">丢弃</button>
+      </section>`;
+      return `<section class="pending-round" data-pending-round="${e(key)}">
+        <p>${when}的 ${pending.images.length} 张图还没确认，点下面「恢复」或「丢弃」</p>
+        <div class="composer-images">${pending.images.map(image =>
+          `<figure class="pending-image"><img src="${e(image.dataUrl)}" alt="待确认图片"></figure>`,
+        ).join("")}</div>
+        <button type="button" class="btn small" data-pending-action="restore" data-pending-key="${e(key)}">恢复</button>
+        <button type="button" class="btn small" data-pending-action="discard" data-pending-key="${e(key)}">丢弃</button>
+      </section>`;
+    }).join("");
+    // 事件委托：一轮一块，按钮各自带 key，不靠 id 串。
+    banner.onclick = (event) => {
+      const button = event?.target?.closest?.("[data-pending-action]");
+      if (!button || !banner.contains?.(button)) return;
+      const key = button.dataset?.pendingKey;
+      if (!key) return;
+      if (button.dataset.pendingAction === "restore") this.restorePendingRound(session, key);
+      else this.discardPendingRound(session, key);
     };
   }
   sendMessage() {
