@@ -14,6 +14,7 @@ import type { Logger } from "./logger.ts";
 import { proxyURL, timeoutSeconds, withModelResponse } from "./model-http.ts";
 import type { ModelConnection } from "./model-connection.ts";
 import { modelContextMetadata } from "./model-context.ts";
+import { reasoningLanguageMessages } from "./reasoning-language.ts";
 import { validateReasoningCompatibility, type ReasoningCompatibility } from "./reasoning-compatibility.ts";
 
 export const MODEL_TYPES = [
@@ -55,6 +56,7 @@ export interface ModelDefinition {
   parameters: Record<string, unknown>;
   dimensions: number | null;
   context_window?: number | null;
+  reasoning_language?: "zh";
   reasoning_compatibility?: ReasoningCompatibility;
   cache_prefix_for?: string;
   cache_cost_baseline?: CacheCostBaseline;
@@ -266,6 +268,7 @@ function readModel(
   const compatibility = validateReasoningCompatibility(
     m.reasoning_compatibility === undefined ? old?.reasoning_compatibility : m.reasoning_compatibility,
   );
+  const language = m.reasoning_language === undefined ? old?.reasoning_language : m.reasoning_language;
   if (compatibility && m.type !== "chat")
     throw new ModelConfigError("思考字段兼容设置仅适用于对话模型");
   return {
@@ -280,17 +283,34 @@ function readModel(
       ? null
       : expectedDimensions(m.dimensions, m.type),
     context_window: contextWindow(m.context_window, m.type),
+    ...(language == null ? {} : { reasoning_language: language }),
     ...(compatibility ? { reasoning_compatibility: compatibility } : {}),
   };
 }
 
+/** Scope Google-specific wire behavior to its own OpenAI-compatible Gemini endpoint. */
+export function isOfficialGemini(provider: any): boolean {
+  if ((provider?.protocol ?? "openai-compatible") !== "openai-compatible" ||
+      !/^(?:models\/)?gemini-/.test(provider?.model)) return false;
+  try {
+    const url = new URL(provider.base_url);
+    return url.origin === "https://generativelanguage.googleapis.com" && !url.username && !url.password &&
+      /^\/v1(?:beta)?\/openai\/?$/.test(url.pathname) && !url.search && !url.hash;
+  } catch { return false; }
+}
+
 /** Validation is descriptive: old invalid records remain visible, never silently moved. */
 export function modelConfigurationError(
-  model: Pick<ModelDefinition, "type" | "reasoning_compatibility">,
+  model: Pick<ModelDefinition, "type" | "reasoning_language" | "reasoning_compatibility">,
   provider?: Pick<ProviderConfig, "protocol" | "base_url">,
 ): string | null {
   if (!provider) return "模型引用的提供商不存在";
   if (!validProtocol(provider.protocol)) return "提供商协议标识无效";
+  if (model.reasoning_language != null) {
+    if (model.reasoning_language !== "zh") return "思考语言只能选择跟随模型或优先中文";
+    if (model.type !== "chat" || provider.protocol !== "openai-compatible")
+      return "思考语言仅适用于 OpenAI 兼容协议的对话模型";
+  }
   if (model.reasoning_compatibility && (model.type !== "chat" || provider.protocol !== "openai-compatible"))
     return "思考字段兼容设置仅适用于 OpenAI 兼容协议的对话模型";
   let host: string;
@@ -320,6 +340,7 @@ function modelRecord(model: ModelDefinition) {
     parameters: model.parameters ?? {},
     dimensions: model.dimensions ?? null,
     context_window: model.context_window ?? null,
+    ...(model.reasoning_language != null ? { reasoning_language: model.reasoning_language } : {}),
     ...(model.reasoning_compatibility ? { reasoning_compatibility: model.reasoning_compatibility } : {}),
   };
 }
@@ -392,6 +413,8 @@ function normalize(config: any) {
     bindings,
     personas,
     activePersona: config.channels?.web?.persona,
+    channelReasoningVisible: config.channel_reasoning_visible === true,
+    openBrowserOnStart: config.web?.open_browser_on_start !== false,
     timezone: timezone(config.timezone),
   };
 }
@@ -404,6 +427,7 @@ export function resolveChatModel(
   parameters: Record<string, unknown>;
   model_id?: string;
   context_window: number | null;
+  reasoning_language?: "zh";
   reasoning_compatibility?: ReasoningCompatibility;
   cache_prefix_optimized?: true;
 } {
@@ -452,10 +476,18 @@ export function resolveModel(config: any, selected: string) {
       ? { cache_prefix_optimized: true as const } : {}),
     parameters: validateModelParameters(model.parameters),
     context_window: contextWindow(model.context_window, model.type),
+    ...(model.reasoning_language === "zh" ? { reasoning_language: "zh" as const } : {}),
     ...(validateReasoningCompatibility(model.reasoning_compatibility)
       ? { reasoning_compatibility: validateReasoningCompatibility(model.reasoning_compatibility) } : {}),
   };
 }
+
+type ConsoleAccessSettings = {
+  host: string;
+  lan_enabled: boolean;
+  lan_address?: string;
+  password: string;
+};
 
 export class ModelConfig {
   diagnostics?: Diagnostics;
@@ -486,6 +518,8 @@ export class ModelConfig {
   }
   private apply() {
     this.config.timezone = this.source.timezone;
+    this.config.channel_reasoning_visible = this.source.channelReasoningVisible;
+    if (this.config.web) this.config.web.open_browser_on_start = this.source.openBrowserOnStart;
     this.protectKeys(this.source.providers);
     this.config.providers = this.source.providers;
     this.config.models = this.source.models;
@@ -504,6 +538,8 @@ export class ModelConfig {
     }
     return {
       revision: this.revision,
+      openBrowserOnStart: this.source.openBrowserOnStart,
+      channelReasoningVisible: this.source.channelReasoningVisible,
       timezone: this.source.timezone,
       providers: this.source.providers.map(
         ({ api_key, ...p }: ProviderConfig) => ({
@@ -521,6 +557,7 @@ export class ModelConfig {
         parameters: validateModelParameters(m.parameters),
         dimensions: m.dimensions ?? null,
         context_window: m.context_window ?? null,
+        ...(m.reasoning_language != null ? { reasoning_language: m.reasoning_language } : {}),
         ...(validateReasoningCompatibility(m.reasoning_compatibility)
           ? { reasoning_compatibility: validateReasoningCompatibility(m.reasoning_compatibility) } : {}),
         configuration_error: modelConfigurationError(
@@ -566,6 +603,61 @@ export class ModelConfig {
   save(input: any) {
     if (Array.isArray(input?.providers)) this.protectKeys(input.providers);
     const task = this.queue.then(() => this.write(input));
+    this.queue = task.catch(() => {});
+    return task;
+  }
+  setOpenBrowserOnStart(enabled: unknown) {
+    if (typeof enabled !== "boolean") throw new ModelConfigError("启动时自动打开控制台须设为开启或关闭");
+    const task = this.queue.then(async () => {
+      const raw = await readFile(this.file, "utf8");
+      const disk = parseConfig(raw);
+      disk.web ??= {};
+      disk.web.open_browser_on_start = enabled;
+      return this.persist(disk, hash(raw), "控制台启动设置已保存");
+    });
+    this.queue = task.catch(() => {});
+    return task;
+  }
+  setChannelReasoningVisible(enabled: unknown, revision: unknown) {
+    if (typeof enabled !== "boolean") throw new ModelConfigError("渠道思考过程须设为开启或关闭");
+    const task = this.queue.then(async () => {
+      const raw = await readFile(this.file, "utf8");
+      if (revision !== this.revision || hash(raw) !== revision)
+        throw new ModelConfigError("配置已变化，请刷新后重试", 409);
+      const disk = parseConfig(raw);
+      disk.channel_reasoning_visible = enabled;
+      return this.persist(disk, this.revision, "渠道思考过程设置已保存");
+    });
+    this.queue = task.catch(() => {});
+    return task;
+  }
+  setConsoleAccess(
+    revision: string,
+    { host, lan_enabled, lan_address, password }: ConsoleAccessSettings,
+    expected?: ConsoleAccessSettings,
+  ) {
+    const task = this.queue.then(async () => {
+      const raw = await readFile(this.file, "utf8");
+      if (!revision || revision !== this.revision || hash(raw) !== revision)
+        throw new ModelConfigError("控制台配置已变化，请刷新后重新编辑", 409);
+      const disk = parseConfig(raw);
+      disk.web ??= {};
+      // A newly opened window can have the latest revision while the listener still
+      // has the settings from before an external edit. Preserve that edit as well.
+      if (expected && (
+        (disk.web.host ?? "127.0.0.1") !== expected.host ||
+        (disk.web.lan_enabled === true) !== expected.lan_enabled ||
+        disk.web.lan_address !== expected.lan_address ||
+        String(disk.web.password ?? "") !== expected.password
+      )) throw new ModelConfigError("控制台访问设置已在配置文件中修改，请重启加载后再编辑", 409);
+      disk.web.host = host;
+      disk.web.lan_enabled = lan_enabled;
+      disk.web.password = password;
+      if (lan_address === undefined) delete disk.web.lan_address;
+      else disk.web.lan_address = lan_address;
+      // The listener owns the active binding and credentials until the switch completes.
+      return this.persist(disk, revision, "控制台访问设置已保存");
+    });
     this.queue = task.catch(() => {});
     return task;
   }
@@ -831,7 +923,7 @@ export class ModelConfig {
     };
     return this.persist(next, expectedRevision);
   }
-  private async persist(next: any, expectedRevision: string) {
+  private async persist(next: any, expectedRevision: string, logMessage = "模型配置已保存") {
     const content = JSON.stringify(next, null, 2) + "\n";
     const temporary = `${this.file}.${randomUUID()}.tmp`;
     try {
@@ -855,7 +947,7 @@ export class ModelConfig {
     this.revision = hash(content);
     this.source = normalize(next);
     this.apply();
-    this.logger.info("模型配置已保存", {
+    this.logger.info(logMessage, {
       providers: this.source.providers.length,
       models: this.source.models.length,
     });
@@ -1040,7 +1132,7 @@ export class ModelConfig {
     const error = modelConfigurationError(model, provider);
     if (error) throw new ModelConfigError(error);
     // Diagnostic requests must prove the mapping works without the empty-field fallback.
-    const target = { ...provider, model: model.model, parameters: model.parameters };
+    const target = { ...provider, model: model.model, parameters: model.parameters, reasoning_language: model.reasoning_language };
     const assistant = input.assistantModelId
       ? resolveModel(this.config, input.assistantModelId) : target;
     this.compatibilityRunning = true;
@@ -1069,7 +1161,7 @@ export class ModelConfig {
       const data = await this.request(provider, "/chat/completions", {
         ...parameters,
         model: model.model,
-        messages: [{ role: "user", content: "Reply with OK." }],
+        messages: reasoningLanguageMessages([{ role: "user", content: "Reply with OK." }], model.reasoning_language),
         stream: false,
       });
       if (!Array.isArray(data.choices) || !data.choices[0]?.message)

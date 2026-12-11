@@ -207,7 +207,8 @@ test("web 输入的图片走同一条私有渠道链路：本轮带图，工具�
   const encoded = Buffer.from(image.data).toString("base64");
   f.behavior.model = async () => ({ text: "do it", toolCalls: [{ ...toolCall, arguments: JSON.stringify({ data: encoded }) }] });
   await assert.rejects(
-    f.sessions.chat("shared", "view this", () => {}, undefined, "p", undefined, false, { wait: true }, [image]),
+    f.sessions.chat("shared", "view this", () => {}, undefined, "p", undefined, false, { wait: true },
+        undefined, undefined, undefined, [image]),
     "带原图进工具参数必须被拦下",
   );
   assert.equal(f.effects(), 0, "工具不能执行");

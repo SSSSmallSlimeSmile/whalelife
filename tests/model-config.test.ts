@@ -16,7 +16,7 @@ import { createRequire, syncBuiltinESMExports } from "node:module";
 import { connect, type Socket } from "node:net";
 import { resolveModel } from "../core/model-config.ts";
 
-async function fixture() {
+async function fixture(web?: Record<string, unknown>) {
   const root = await temporaryDirectory("whale-models-");
   await mkdir(join(root, "config"));
   const config: any = {
@@ -45,6 +45,7 @@ async function fixture() {
     channels: { web: { persona: "whale", permission: "full" } },
     memory: { root: "memory", recent_lines: 30 },
     custom: { preserve: true },
+    ...(web ? { web } : {}),
   };
   const file = join(root, "config/config.json");
   await writeFile(file, JSON.stringify(config, null, 2));
@@ -62,6 +63,81 @@ async function fixture() {
   };
   return { root, file, config, logger, manager, input };
 }
+
+test("console access saves only its fields and leaves the running listener in control", async () => {
+  const initialWeb = {
+    host: "127.0.0.1", lan_enabled: false, password: "local-secret",
+    port: 19271, open_browser_on_start: false, custom_setting: "preserve",
+  };
+  const f = await fixture({ ...initialWeb });
+  const original = JSON.parse(await readFile(f.file, "utf8"));
+  const lan = { host: "192.168.2.8", lan_enabled: true, lan_address: "192.168.2.8", password: "" };
+  const saved = await f.manager.setConsoleAccess(f.manager.snapshot().revision, lan);
+  assert.deepEqual(JSON.parse(await readFile(f.file, "utf8")), {
+    ...original, web: { ...initialWeb, ...lan },
+  });
+  assert.deepEqual(f.config.web, initialWeb);
+  const local = { host: "127.0.0.1", lan_enabled: false, password: "new-local-secret" };
+  const changed = await f.manager.setConsoleAccess(saved.revision, local);
+  assert.notEqual(changed.revision, saved.revision);
+  assert.deepEqual(JSON.parse(await readFile(f.file, "utf8")), {
+    ...original, web: { ...initialWeb, ...local },
+  });
+  assert.deepEqual(f.manager.snapshot(), changed);
+  assert.deepEqual(f.config.web, initialWeb);
+  assert.doesNotMatch(JSON.stringify([saved, changed, f.logger.lines]), /local-secret/);
+});
+
+test("console access shares the configuration write queue and rejects stale windows and disk revisions", async () => {
+  const f = await fixture();
+  const revision = f.manager.snapshot().revision;
+  const access = { host: "127.0.0.1", lan_enabled: false, password: "first-secret-value" };
+  const [winner, stale] = await Promise.allSettled([
+    f.manager.setConsoleAccess(revision, access),
+    f.manager.setConsoleAccess(revision, { ...access, password: "stale-secret-value" }),
+  ]);
+  assert.equal(winner.status, "fulfilled");
+  assert.equal(stale.status, "rejected");
+  assert.equal(stale.reason.status, 409);
+  const next = f.manager.snapshot().revision;
+  const browser = f.manager.setOpenBrowserOnStart(false);
+  await assert.rejects(f.manager.setConsoleAccess(next, access), (error: any) => error.status === 409);
+  const { revision: beforeExternalEdit } = await browser;
+  const disk = JSON.parse(await readFile(f.file, "utf8"));
+  assert.deepEqual(disk.web, { ...access, open_browser_on_start: false });
+  disk.web.port = 9280;
+  const external = JSON.stringify(disk);
+  await writeFile(f.file, external);
+  await assert.rejects(
+    f.manager.setConsoleAccess(beforeExternalEdit, access), (error: any) => error.status === 409,
+  );
+  assert.equal(await readFile(f.file, "utf8"), external);
+});
+
+test("a refreshed revision still protects external access changes until restart", async () => {
+  const f = await fixture();
+  const defaults = { host: "127.0.0.1", lan_enabled: false, password: "" };
+  const initial = { ...defaults, password: "initial-console-secret" };
+  await f.manager.setConsoleAccess(f.manager.snapshot().revision, initial, defaults);
+  const disk = JSON.parse(await readFile(f.file, "utf8"));
+  for (const change of [
+    { host: "192.168.5.9" }, { lan_enabled: true }, { lan_address: "192.168.5.9" },
+    { password: "external-console-secret" },
+  ]) {
+    const external = JSON.stringify({ ...disk, web: { ...disk.web, ...change } });
+    await writeFile(f.file, external);
+    const { revision } = f.manager.snapshot();
+    await assert.rejects(f.manager.setConsoleAccess(revision, defaults, initial),
+      (error: any) => error.status === 409 && /重启/.test(error.message));
+    assert.equal(await readFile(f.file, "utf8"), external);
+  }
+  disk.web.open_browser_on_start = false;
+  await writeFile(f.file, JSON.stringify(disk));
+  await f.manager.setConsoleAccess(f.manager.snapshot().revision, defaults, initial);
+  const result = JSON.parse(await readFile(f.file, "utf8"));
+  assert.deepEqual(result.web, { ...defaults, open_browser_on_start: false });
+  assert.doesNotMatch(f.logger.lines.join("\n"), /console-secret/);
+});
 
 test("a concurrent snapshot cannot make a stale pending save overwrite an external edit", async () => {
   const f = await fixture();

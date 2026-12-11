@@ -40,8 +40,23 @@ export const typeNames = {
   tts: "语音合成",
   custom: "其他",
 };
-export const uid = (prefix) =>
-  prefix + "_" + crypto.randomUUID().replaceAll("-", "").slice(0, 12);
+// crypto.randomUUID 只在安全上下文（HTTPS / localhost）存在；
+// 控制台常通过 http://<局域网 IP>:9270 访问，这里给非安全上下文留一条退路。
+const randomHex = (bytes) =>
+  Array.from(bytes, (value) => value.toString(16).padStart(2, "0")).join("");
+
+const randomToken = () => {
+  const source = globalThis.crypto;
+  if (source?.randomUUID) return source.randomUUID().replaceAll("-", "");
+  const bytes = new Uint8Array(16);
+  if (source?.getRandomValues) source.getRandomValues(bytes);
+  else
+    for (let index = 0; index < bytes.length; index++)
+      bytes[index] = Math.floor(Math.random() * 256);
+  return randomHex(bytes);
+};
+
+export const uid = (prefix) => prefix + "_" + randomToken().slice(0, 12);
 
 export const coreChatModel = (config, model) =>
   model.type === "chat" &&

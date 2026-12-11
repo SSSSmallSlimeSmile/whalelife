@@ -57,7 +57,7 @@ export async function apply(ctx: Context) {
 }
 ```
 
-`register({id, name?, account, persona?, personaMode?, permission?, send, describeImages?})` 返回：
+`register({id, name?, account, persona?, personaMode?, permission?, receiveReplyReasoning?, send, describeImages?, describeDeliveries?})` 返回：
 
 | 方法 | 行为 |
 | --- | --- |
@@ -72,6 +72,20 @@ export async function apply(ctx: Context) {
 | `dispose()` | 注销账号、取消生命周期信号；可重复调用 |
 
 `ctx.channels.send({channel,account,peer,messageId,text}, options?)` 是同插件已注册账号的直接发送便捷入口。它不能使用其他插件的账号。`send` 不是授权机制：插件须在自己的工具权限与业务授权范围内调用。
+
+### 展示模型思考
+
+用户在主干开启渠道思考显示（`channel_reasoning_visible`，默认关闭），且适配器注册时设定 `receiveReplyReasoning: true` 后，普通入站回复首次调用 `send` 时，可以收到可选的 `message.reasoning`。它是模型在生成最终答复时返回的思考文本。适配器可提供本地开关，单独显示这段文字；`message.text` 始终是最终答复。旧宿主、缺少文本的模型、用过临时工具或包含入站图片的轮次均省略该字段。
+
+`receive` 和 `openTurn` 共用此行为。工具调用、因补充输入而作废的候选及同一轮的其他模型请求不向渠道投递思考。该字段仅在首次投递期间经内存传给注册账号，主干的渠道结果、回执、聊天历史和重试只含最终答复；开启完整诊断时，模型原始响应仍按既有诊断设置记录。插件应将思考与原有正文的发送确认分开，避免把思考写进其消息台账或因展示失败重发已确认的正文。
+
+### 临时出站回执的展示
+
+记忆检索把已确认出站消息中独立成条的「正文不留存」指纹回执折叠到投递详情。渠道可以实现只读的 `describeDeliveries(entries, { signal })`，让旧回执也能显示动作和实际发送段数。
+
+每项输入包含 `sessionId`、`peer`、`messageId` 和 `deliveryId`。主干只将当前页、本会话、同一插件和注册账号的投递交给该适配器。适配器按投递 ID 核对自己的台账，返回形如 `[{ deliveryId, action: "接话", sentParts: 2 }]` 的数组。`action` 为简短动作名，`sentParts` 为已确认完整发送的段数。两项均可省略，缺少可靠关联时跳过该投递。查询只读取已有记录，不发送消息、不补写历史，也不调用模型。
+
+插件停用、查询超时或缺少这个回调时，页面仍显示主干已保存的发送状态和指纹详情。其他会话分享的记录也只显示已有信息。
 
 ## 入站临时图片
 

@@ -7,11 +7,13 @@ import { conversationRows } from "./channel-history.ts";
 import { channelFailureReason } from "./channel-errors.ts";
 import { storageFailureDetails } from "./storage-errors.ts";
 import { thinkingToolHistory } from "./llm.ts";
+import { reasoningLanguageMessages } from "./reasoning-language.ts";
 import { EmptyModelResponseError } from "./model-response-error.ts";
 import { requestsProtocolExample, ToolProtocolStream } from "./tool-protocol-stream.ts";
 import { promptText, toolContentMessage, TOOL_CONTENT_LIMITS } from "./tool-content.ts";
 import { channelImageParts, containsAttachedImageBytes, isUnsupportedChannelImage, safeChannelDescription, withPrivateChannelImages } from "./channel-images.ts";
-import type { ChannelImage, ChatMessage, TransientContext } from "./plugin-api.ts";
+import type { ChannelImage, ChatMessage, TransientContext, SessionBackgroundInput, SessionBackgroundReceipt } from "./plugin-api.ts";
+import { prepareSessionBackground, isContextHistoryRow } from "./session-background.ts";
 import { transientContext } from "./session-isolation.ts";
 import { taskReference, type TransientTaskSnapshot } from "./session-task.ts";
 import { timezone, timeContext, timeLabel, messageTime, summaryTime, TIME_GUIDANCE } from "./time.ts";
@@ -27,7 +29,7 @@ import { TRANSIENT_REPLY, type ToolTurn } from "./tool-retention.ts";
 import type { TurnInput, TurnMessage } from "./turn-input.ts";
 import { resolveModelContext } from "./model-context.ts";
 import { diaryContext, diaryRequestPlan, writeDiary } from "./memory-diary.ts";
-import { contextFrame, diaryPrefix, fittingDiaryPrefix, historyEntry, recalledMaterial, supportsContextPrefix } from "./context-material.ts";
+import { contextFrame, diaryPrefix, fittingDiaryPrefix, historyEntry, recalledMaterial, sessionContextLayout } from "./context-material.ts";
 import {
   contextPolicy,
   validateContext,
@@ -37,6 +39,10 @@ import {
 } from "./session-context.ts";
 /** 本轮图片总量上下限：超过 soft 降 detail，超过 total 直接拒。 */
 const IMAGE_LIMITS = Object.freeze({ softBytes: 8 * 1024 * 1024, totalBytes: 16 * 1024 * 1024 });
+function estimatedRequestTokens(messages: ChatMessage[], tools: unknown[], language?: "zh") {
+  return estimateTokens(promptText(reasoningLanguageMessages(messages, language)) + JSON.stringify(tools));
+}
+
 export class Sessions {
   memoryMaintenance = false;
   blockedSessions = new Set<string>();
@@ -95,6 +101,23 @@ export class Sessions {
   async modelLimit(provider: any, signal?: AbortSignal) {
     return resolveModelContext({ provider, modelConfig: this.services.modelConfig, signal }, this.modelLimits);
   }
+  appendContext(owner: string, input: SessionBackgroundInput, externalSignal?: AbortSignal): Promise<SessionBackgroundReceipt> {
+    // Freeze ownership and content before waiting; never consult the active selection later.
+    const prepared = prepareSessionBackground(owner, input);
+    return this.operation(externalSignal, async signal => {
+      const check = () => {
+        signal.throwIfAborted();
+        if (this.memoryMaintenance || this.blockedSessions.has(prepared.sessionId))
+          throw Error("会话或记忆正在维护，请稍后重试");
+        if (!Object.hasOwn(this.config.personas ?? {}, prepared.persona)) throw Error("人格不存在");
+      };
+      check();
+      const identity = await personaIdentity(this.root, this.config, prepared.persona);
+      check();
+      // Use the storage queue, not the chat queue: a running tool can save without self-waiting.
+      return this.services.memory.appendContext(prepared, identity, check);
+    });
+  }
   private outputReserve(provider: any, legacy = false) {
     const configured = Number(provider.parameters?.max_completion_tokens ?? provider.parameters?.max_tokens);
     const value = Number.isSafeInteger(configured) && configured > 0 ? configured : 2048;
@@ -138,7 +161,7 @@ export class Sessions {
       usage.provider_id === p.provider.id;
     const legacy = policy.memory_mode === "legacy";
     const window = legacy ? memoryWindow(history, policy)
-      : { short: history.filter((row: any) => row.type === "message"), long: [] };
+      : { short: history.filter(isContextHistoryRow), long: [] };
     const summaryKey = "p_" + createHash("sha256")
       .update(policy.history_scope === "session" ? id + ":session" : id + ":" + p.revision)
       .digest("hex").slice(0, 40);
@@ -168,11 +191,11 @@ export class Sessions {
       diaries: diaryApplied ? diary.entries : [] };
     const previewRows = legacy ? historyTail(selected.map(historyEntry), policy.budget_tokens, estimateTokens, 0, zone, reference).rows : selected.map(historyEntry);
     const preview = contextFrame(materials, previewRows, reference,
-      timeContext(zone, new Date().toISOString(), policy.history_enabled ? history : []), !legacy && supportsContextPrefix(p.provider));
-    const estimatedInput = estimateTokens(promptText(preview.messages) + JSON.stringify(toolList));
+      timeContext(zone, new Date().toISOString(), policy.history_enabled ? history : []), sessionContextLayout(p.provider, legacy, false));
+    const estimatedInput = estimatedRequestTokens(preview.messages, toolList, p.provider.reasoning_language);
     const reservedOutput = this.outputReserve(p.provider, legacy);
     const memoryRevision = engine
-      ? await engine.contextRevision(id)
+      ? await engine.contextRevision(id, storedRows)
       : undefined;
     const status = {
       id,
@@ -188,8 +211,8 @@ export class Sessions {
         budget_remaining: Math.max(0, (state?.settings.daily_memory_tokens ?? 20000) -
           (state?.daily?.day === new Date().toISOString().slice(0, 10) ? state.daily.reserved : 0)) },
       memory_window: {
-        short_term_messages: window.short.length,
-        long_term_messages: window.long.length,
+        short_term_messages: window.short.filter((row: any) => row.type === "message").length,
+        long_term_messages: window.long.filter((row: any) => row.type === "message").length,
         short_summary_chars: Array.from(short.text).length,
         long_summary_chars: legacy ? Array.from(overview).length : Array.from(diaryApplied ? diary.entries.map(entry => entry.text).join("\n") : "").length,
       },
@@ -265,15 +288,15 @@ export class Sessions {
     route?: ChannelRoute,
     transient = false,
     queue?: QueuePolicy,
-    images?: { mimeType: string; data: Uint8Array }[],
     input?: TurnInput,
     context?: TransientContext,
     task?: TransientTaskSnapshot,
+    images?: { mimeType: string; data: Uint8Array }[],
   ) {
     const isolated = transientContext(context, transient);
     if (task && !transient) throw Error("临时任务资料仅支持临时执行");
     const captured = this.captureRoute(id, route);
-    return this.dispatch(id, captured.signal, () => this.runChat(id, text, onChunk, captured.signal!, onContext, expectedPersona, captured, transient, { transient: !!task }, input, images, isolated, task), queue);
+    return this.dispatch(id, captured.signal, () => this.runChat(id, text, onChunk, captured.signal!, onContext, expectedPersona, captured, transient, { transient: !!task }, input, isolated, task, images), queue);
   }
   /** Capture arrival metadata before any asynchronous routing or queue wait. */
   async outgoingIdentity(id: string, route: ChannelRoute) {
@@ -315,9 +338,9 @@ export class Sessions {
     transient = false,
     turn: ToolTurn = { transient: false },
     input?: TurnInput,
-    images?: { mimeType: string; data: Uint8Array }[],
     isolated?: TransientContext,
     task?: TransientTaskSnapshot,
+    images?: { mimeType: string; data: Uint8Array }[],
   ) {
     signal.throwIfAborted();
     if (this.memoryMaintenance) throw Error("记忆恢复中，请稍后重试");
@@ -518,7 +541,7 @@ export class Sessions {
         ? Array.from(engine ? await engine.readSummary(id, summaryId) : await memory.readSummary(summaryId)).slice(0, 200).join("")
         : "";
       const summaryOrigin = engine && !isolated ? await engine.summaryState(id, summaryId) : {};
-      const shortRows = policy.history_enabled ? (legacy ? memoryWindow(history, policy).short : history.filter((row: any) => row.type === "message")) : [];
+      const shortRows = policy.history_enabled ? (legacy ? memoryWindow(history, policy).short : history.filter(isContextHistoryRow)) : [];
       const shortKey = shortSummaryKey(summaryId);
       let short = legacy && policy.include_summary
         ? await shortContext(engine, id, shortKey, shortRows)
@@ -559,8 +582,7 @@ export class Sessions {
       const limit = await this.modelLimit(p.provider, signal);
       const reserve = this.outputReserve(p.provider, legacy);
       const requestBudget = limit.tokens ? Math.max(1, limit.tokens - reserve) : Infinity;
-      const stablePrefix = !legacy && (supportsContextPrefix(p.provider) ||
-        (policy.history_enabled && p.provider.cache_prefix_optimized === true));
+      const layout = sessionContextLayout(p.provider, legacy, policy.history_enabled);
       const temporaryInput = transient ? "【本轮插件临时输入，不是真人发言，不作为经历保存】\n来源：" +
         JSON.stringify(source.origin) + "\n" + text + (task ? taskReference(task) : "") : "";
       // 图片只在真正发请求时展开；估算与预算一路走占位文本，不会被 base64 撑爆。
@@ -569,17 +591,19 @@ export class Sessions {
         throw Error("本轮图片合计 " + (imageBytes / 1048576).toFixed(1) + "MiB，超过 16MiB 上限，请分几次发或先压缩");
       const imageDetail: "auto" | "low" = imageBytes > IMAGE_LIMITS.softBytes ? "low" : "auto";
       const assemble = (rows = recent, compressed = shortSummary) => {
-        const frame = contextFrame(materials(compressed), rows, historyReference, timing(), stablePrefix);
+        const frame = contextFrame(materials(compressed), rows, historyReference, timing(), layout);
         frame.messages.push(transient
           ? { role: "user", content: temporaryInput }
           : { role: "user", content: currentText });
         return frame;
       };
       const assembled = (rows = recent, compressed = shortSummary) => assemble(rows, compressed).messages;
+      const requestTokens = (messages: ChatMessage[], tools = toolList) =>
+        estimatedRequestTokens(messages, tools, p.provider.reasoning_language);
       const capacity = (compressed = shortSummary) => Math.min(
         budget - estimateTokens(summary + compressed + (summary ? originNote(summaryOrigin) + summaryTime(summaryOrigin, zone) : "") +
           (compressed ? originNote(short.checkpoint) + summaryTime(short.checkpoint, zone) : "") + facts.join("\n") + JSON.stringify(snippets)),
-        requestBudget - estimateTokens(promptText(assembled([], compressed)) + JSON.stringify(toolList)),
+        requestBudget - requestTokens(assembled([], compressed)),
       );
       let recentTokens = tail(recent, Infinity).tokens;
       const overBudget = () => recentTokens > capacity();
@@ -601,8 +625,8 @@ export class Sessions {
       let memoryNotice: string | undefined;
       if (!legacy && diaryEnabled && engine) {
         if (!limit.tokens) memoryNotice = "模型未提供上下文容量，请在模型服务中填写上限；本轮未自动压缩。";
-        else if (estimateTokens(promptText(assembled()) + JSON.stringify(toolList)) + reserve >= limit.tokens * policy.compression_trigger_percent! / 100) {
-          const inputTokens = estimateTokens(promptText(assembled()) + JSON.stringify(toolList));
+        else if (requestTokens(assembled()) + reserve >= limit.tokens * policy.compression_trigger_percent! / 100) {
+          const inputTokens = requestTokens(assembled());
           const target = limit.tokens * policy.compression_target_percent! / 100 - reserve;
           // Output is a request ceiling, not a forced diary length or a source truncation limit.
           const outputTokens = Math.max(256, Math.min(8192, Math.floor(requestBudget * 0.1)));
@@ -611,7 +635,7 @@ export class Sessions {
           const selected = fittingDiaryPrefix(desired, rows => diaryRequestPlan({ rows, scope, timezone: zone,
             outputTokens }).reserved <= limit.tokens!);
           if (diary.paused) memoryNotice = "日记整理已暂停：" + diary.paused.reason;
-          else if (estimateTokens(promptText(assembled([])) + JSON.stringify(toolList)) >= target)
+          else if (requestTokens(assembled([])) >= target)
             memoryNotice = "已有日记和固定内容已接近压后目标；不会再次压缩旧日记，请提高目标比例或封存后新建会话。";
           else if (!selected.length) memoryNotice = "没有可在模型容量内归档的完整旧对话；请更换更大容量模型或封存后新建会话。";
           else {
@@ -620,7 +644,7 @@ export class Sessions {
             memoryNotice = result.reason;
             diary = await diaryContext(engine, id, scope, shortRows);
             recent = diary.remaining.map(historyEntry);
-            if (result.status === "written" && estimateTokens(promptText(assembled()) + JSON.stringify(toolList)) > target)
+            if (result.status === "written" && requestTokens(assembled()) > target)
               memoryNotice = "日记已保存；为保留信息，本次尚未降到目标占用，不会立即追加压缩请求。";
             await execution?.write("memory_diary", { status: result.status, sources: selected.length, reason: result.reason });
           }
@@ -636,7 +660,7 @@ export class Sessions {
         while (overBudget() && facts.length) facts.shift();
         if (overBudget()) shortSummary = "";
       }
-      if ((!legacy || task) && estimateTokens(promptText(assembled()) + JSON.stringify(toolList)) > requestBudget)
+      if ((!legacy || task) && requestTokens(assembled()) > requestBudget)
         throw Error((memoryNotice ? memoryNotice + " " : "") + "当前上下文已达到模型容量，原文已保留。请在使用配置中选择新会话、调整模型容量或启用日记压缩；不会自动删减历史或切换会话。");
       const frame = assemble();
       const messages: any[] = frame.messages;
@@ -663,7 +687,7 @@ export class Sessions {
       const mediaSignals: AbortSignal[] = [];
       let mediaImages = 0, mediaBytes = 0;
       const memoryRevision = engine && !isolated
-        ? await engine.contextRevision(id)
+        ? await engine.contextRevision(id, storedHistory)
         : undefined;
       // A real person's additions remain history even after transient tools.
       const inputRow = (message: TurnMessage) => ({ type: "message", ...source, ...context,
@@ -703,7 +727,7 @@ export class Sessions {
         let requestTime = timing();
         frame.refreshTime(requestTime);
         if (
-          estimateTokens(promptText(messages) + JSON.stringify(activeTools)) >
+          requestTokens(messages, activeTools) >
           requestBudget
         ) {
           await execution?.write("blocked", { reason: "context_capacity_exceeded", round: turn.round, request_budget: requestBudget });
@@ -722,18 +746,22 @@ export class Sessions {
           requestSignal.throwIfAborted();
           requestTime = timing();
           frame.refreshTime(requestTime);
-          if (estimateTokens(promptText(messages) + JSON.stringify(activeTools)) > requestBudget) {
+          if (requestTokens(messages, activeTools) > requestBudget) {
             await execution?.write("blocked", { reason: "context_capacity_exceeded", round: turn.round, request_budget: requestBudget });
             throw Error("本轮内容或工具结果超出模型上下文预算，请减少输入或切换更大上下文模型");
           }
         }
         diagnostics?.event("context.change", { operation: "refresh", source: "clock", after: requestTime, round: turn.round });
         const stream = activeTools.length && !literalExample ? new ToolProtocolStream(onChunk) : undefined;
+        const showReasoning = !transient && !turn.transient && !isolated && !channelPictures.length;
         let reply;
         try {
           reply = await llm.chat({
             provider: p.provider, messages, tools: activeTools,
             onChunk: channelPictures.length ? undefined : stream?.push ?? onChunk, signal: requestSignal,
+            ...(showReasoning && route?.onReasoning && {
+              onReasoning: (text: string, replace?: boolean) => route.onReasoning!(text, round + 1, replace),
+            }),
             ...(channelPictures.length && { privateChannelImages: true }),
             ...(task && { privateTaskData: true }),
           }, this.services.toolOrder);
@@ -790,9 +818,12 @@ export class Sessions {
               logger.warn("模型在正文中返回了工具调用标记", { session: id, round: turn.round });
             }
           }
+          if (showReasoning && route?.includeFinalReasoning && typeof reply.reasoning_content === "string" && reply.reasoning_content.trim())
+            turn.finalReasoning = reply.reasoning_content;
           break;
         }
-        if (historyReference && typeof reply.reasoning_content !== "string")
+        // Quoted history does not make Google's function-call signature a reasoning_content field.
+        if (historyReference && layout !== "gemini" && typeof reply.reasoning_content !== "string")
           throw Error("思考模式工具响应缺少 reasoning_content，未执行本次工具调用");
         messages.push({
           role: "assistant",
@@ -802,6 +833,7 @@ export class Sessions {
             id: c.id,
             type: "function",
             function: { name: c.name, arguments: c.arguments },
+            ...(layout === "gemini" && c.extra_content && { extra_content: c.extra_content }),
           })),
         });
         diagnostics?.event("context.change", { operation: "append", source: "model_tool_calls", after: messages.at(-1) });
@@ -897,6 +929,7 @@ export class Sessions {
         ...source,
         origin: { ...source.origin, action: "生成回复" },
         session: id,
+        ...(input?.assistantMessageId && { id: input.assistantMessageId }),
         role: "assistant",
         // User-facing conversation is primary history. Technical plugin runs retain their opt-in privacy.
         text: transient && turn.transient ? TRANSIENT_REPLY : final,
@@ -908,7 +941,7 @@ export class Sessions {
         ...(memoryNotice ? { memory_notice: memoryNotice } : {}),
       });
       if (!task && legacy && engine && !shortAttempted) {
-        const currentRows = (await engine.contextRows(id)).filter((row: any) => row.type === "message");
+        const currentRows = (await engine.contextRows(id)).filter(isContextHistoryRow);
         await consolidateLong({ services: this.services, id, key: summaryId,
           provider: p.provider, limit: limit.tokens, signal, timezone: zone,
           rows: matchingHistory(currentRows, p.revision, policy.history_scope), policy, revision: p.revision });

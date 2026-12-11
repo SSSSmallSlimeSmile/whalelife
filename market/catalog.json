@@ -2,7 +2,7 @@
   "official": [
     {
       "id": "qq",
-      "version": "0.26.0",
+      "version": "0.26.1",
       "name": "QQ",
       "author": "iinukami 和贡献者",
       "description": "在 QQ 私聊里延续 WhaleLife 的对话，和白名单好友收发消息。",
@@ -94,7 +94,7 @@
     },
     {
       "id": "games",
-      "version": "0.1.11",
+      "version": "0.1.14",
       "name": "游戏平台",
       "author": "iinukami 和贡献者",
       "description": "邀请鲸鲸同桌游戏、聊天，保存和回看本地对局。",
@@ -105,7 +105,7 @@
     },
     {
       "id": "whale-bay-shops",
-      "version": "0.9.7",
+      "version": "0.9.10",
       "name": "鲸湾商街",
       "author": "iinukami 和贡献者",
       "description": "和鲸鲸沿海港街巷掷骰开店，买店扩建、连铺收租，也能聊聊这一局。",
@@ -455,17 +455,27 @@
     },
     {
       "id": "discord",
-      "version": "0.7.0",
+      "version": "0.7.1",
       "name": "Discord 文字聊天",
       "author": "Tawake1",
       "description": "在 Discord 私信、频道和讨论串中聊天，支持引用回复、绑定网页会话、暂停频道和可选识图，也支持私信语音和指定频道的语音通话。",
       "repository": "https://github.com/Tawake1/whalelife-plugin-discord",
-      "installation": "https://github.com/Tawake1/whalelife-plugin-discord/blob/8749a1f10349153aedfe355afe38d7984a5b69aa/README.md#安装",
+      "installation": "https://github.com/Tawake1/whalelife-plugin-discord/blob/ebd2014bc4e76e7eb6446af50f1296c2f3cfca53/README.md#安装",
       "feedback": "https://github.com/Tawake1/whalelife-plugin-discord/issues",
       "dependencies": [],
       "collected": "2026-11-23",
       "stars": 0,
       "verifiedReleases": [
+        {
+          "version": "0.7.1",
+          "hostRange": "0.1.1",
+          "platform": "win32",
+          "arch": "x64",
+          "dependencies": {},
+          "assetUrl": "https://github.com/Tawake1/whalelife-plugin-discord/releases/download/v0.7.1/discord-0.7.1.wlpkg.gz",
+          "sizeBytes": 5844212,
+          "sha256": "bb66289af3eded8aac08e0685339fb6d8cdd05af3dff99440d80482ac12db9aa"
+        },
         {
           "version": "0.7.0",
           "hostRange": "0.1.1",
@@ -619,6 +629,85 @@
           "assetUrl": "https://github.com/SSSSmallSlimeSmile/whalelife-plugin-voice-gsv/releases/download/v0.6.1/voice-gsv-0.6.1.wlpkg.gz",
           "sizeBytes": 471061,
           "sha256": "9eda30bfaeeb3fd815aae88fc86e4dbd193bb8e5ae28b78ee03e8d1ff8207dec",
+          "dependencies": {}
+        }
+      ]
+    },
+    {
+      "id": "ear",
+      "name": "耳朵",
+      "version": "0.1.15",
+      "author": "SSSSmallSlimeSmile",
+      "description": "通过麦克风按键听写并投递到选定会话。需准备 Python、SenseVoiceSmall 模型和麦克风；语音回读可选。",
+      "repository": "https://github.com/SSSSmallSlimeSmile/whalelife-plugin-ear",
+      "installation": "https://github.com/SSSSmallSlimeSmile/whalelife-plugin-ear/blob/aeb642d4a1e4bc4107c12f783dc2a29010921ab7/README.md",
+      "feedback": "https://github.com/SSSSmallSlimeSmile/whalelife-plugin-ear/issues",
+      "dependencies": [],
+      "collected": "2026-12-09",
+      "stars": 0,
+      "verifiedReleases": [
+        {
+          "version": "0.1.15",
+          "hostRange": "0.1.6",
+          "platform": "win32",
+          "arch": "x64",
+          "assetUrl": "https://github.com/SSSSmallSlimeSmile/whalelife-plugin-ear/releases/download/v0.1.15/ear-0.1.15.wlpkg.gz",
+          "sizeBytes": 49856,
+          "sha256": "ff553b70f858559f7e6fbb627357f7087d7596aa5d0e59a471aa314c82de06af",
+          "dependencies": {}
+        }
+      ]
+    },
+    {
+      "id": "games/three-old-cards",
+      "name": "三张旧牌",
+      "version": "0.8.0",
+      "author": "handsomebigboy",
+      "description": "在游戏平台与当前人格进行 48 张牌、8 座堡垒的推理对局，按人格保存战绩。",
+      "repository": "https://github.com/handsomebigboy/whalelife-plugin-three-old-cards",
+      "installation": "https://github.com/handsomebigboy/whalelife-plugin-three-old-cards/blob/4932f2128d4c2fc0fe3c120773e46dacf0bf022c/README.md",
+      "feedback": "https://github.com/handsomebigboy/whalelife-plugin-three-old-cards/issues",
+      "dependencies": [
+        "games"
+      ],
+      "collected": "2026-12-11",
+      "stars": 0,
+      "verifiedReleases": [
+        {
+          "version": "0.8.0",
+          "hostRange": "0.1.13",
+          "platform": "win32",
+          "arch": "x64",
+          "assetUrl": "https://github.com/handsomebigboy/whalelife-plugin-three-old-cards/releases/download/v0.8.0/three-old-cards-0.8.0.wlpkg.gz",
+          "sizeBytes": 68786,
+          "sha256": "9fd30a91faab48ddff9ff24f3bc7ff6522682c392417584e5f30c83733190e02",
+          "dependencies": {
+            "games": "0.1.14"
+          }
+        }
+      ]
+    },
+    {
+      "id": "qqbot",
+      "name": "QQ 官方机器人",
+      "version": "0.0.5",
+      "author": "YlovexLN",
+      "description": "通过 QQ 开放平台 Bot API v2 接入单聊与群聊，在控制台配置凭证、分段发送和白名单。",
+      "repository": "https://github.com/YlovexLN/whalelife-plugin-qqbot",
+      "installation": "https://github.com/YlovexLN/whalelife-plugin-qqbot/blob/2cba5753601e61efb09c251c21e592bf6f5784e6/README.md",
+      "feedback": "https://github.com/YlovexLN/whalelife-plugin-qqbot/issues",
+      "dependencies": [],
+      "collected": "2026-12-11",
+      "stars": 1,
+      "verifiedReleases": [
+        {
+          "version": "0.0.5",
+          "hostRange": "0.1.15",
+          "platform": "win32",
+          "arch": "x64",
+          "assetUrl": "https://github.com/YlovexLN/whalelife-plugin-qqbot/releases/download/v0.0.5/qqbot-0.0.5.wlpkg.gz",
+          "sizeBytes": 68900,
+          "sha256": "d44e77833ac2eda40526be44b19eadca67ed14ddb8e5e2e3bdf07b165499d829",
           "dependencies": {}
         }
       ]

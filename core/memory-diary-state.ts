@@ -4,6 +4,7 @@
  */
 import { createHash } from "node:crypto";
 import { timestamp } from "./time.ts";
+import { isContextHistoryRow } from "./session-background.ts";
 
 export const DIARY_MAX_CHARS = 32000;
 export type DiaryFailure = { reason: string; at: string };
@@ -27,8 +28,8 @@ export function validateDiaryScope(scope: unknown): asserts scope is string {
     throw Error("日记历史范围无效");
 }
 export function diaryRowInScope(row: any, session: string, scope: string) {
-  return !!row && (row.session === undefined || row.session === session) && row.type === "message" &&
-    ["user", "assistant", "tool"].includes(row.role) && typeof row.text === "string" &&
+  return !!row && (row.session === undefined || row.session === session) && isContextHistoryRow(row) &&
+    (row.type === "plugin_context" ? row.role === "background" : ["user", "assistant", "tool"].includes(row.role)) && typeof row.text === "string" &&
     (scope === "session" || row.persona_revision === scope.slice(8));
 }
 function canonical(value: any): any {

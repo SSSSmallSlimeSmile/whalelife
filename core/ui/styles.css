@@ -792,6 +792,97 @@ main {
   grid-template-columns: 1.5fr 1fr;
   gap: 22px;
 }
+.startup-preference { margin-top: 22px; }
+.startup-preference .panel-body { padding: 0 22px; }
+.startup-preference fieldset { border: 0; margin: 0; padding: 0; min-inline-size: 0; }
+.pref-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  column-gap: 16px;
+  padding-block: 14px;
+}
+.startup-preference [data-console-access] .pref-row { border-top: 1px solid var(--line); }
+.pref-info { min-width: 0; }
+.pref-title { font-size: 14px; font-weight: 600; }
+label.pref-title { cursor: pointer; }
+.pref-description {
+  display: block;
+  margin-top: 2px;
+  color: #636977;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.pref-action, .pref-inline-actions, .pref-links {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+}
+.pref-action { justify-content: flex-end; }
+.pref-action .btn { min-height: 34px; }
+.pref-inline-actions { min-width: 0; max-width: 100%; }
+.pref-detail { grid-column: 1 / -1; min-width: 0; margin-top: 10px; }
+.pref-editor {
+  padding: 12px 14px;
+  border-radius: 8px;
+  background: var(--bg);
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  justify-items: start;
+  gap: 10px;
+}
+.pref-detail select, .pref-detail .secret-input { width: min(100%, 26rem); }
+.pref-detail a, .pref-description a { color: var(--accent); overflow-wrap: anywhere; }
+.pref-detail.access-warning { color: #805b20; overflow-wrap: anywhere; }
+.pref-links { min-width: 0; }
+.startup-preference [role="alert"] { margin-block: 8px 14px; overflow-wrap: anywhere; }
+/* Keep the switch's hit area larger than its track on touch screens. */
+input.pref-toggle[type="checkbox"] {
+  position: relative;
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  margin: 0;
+  appearance: none;
+  background: transparent;
+  border: 0;
+  border-radius: 8px;
+  cursor: pointer;
+}
+.pref-toggle::before, .pref-toggle::after {
+  content: "";
+  position: absolute;
+  border-radius: 20px;
+  pointer-events: none;
+}
+.pref-toggle::before {
+  inset: 11px 2px;
+  background: #777d8b;
+}
+.pref-toggle::after {
+  top: 14px;
+  left: 5px;
+  width: 16px;
+  height: 16px;
+  background: white;
+}
+.pref-toggle:checked::before { background: var(--accent); }
+.pref-toggle:checked::after { transform: translateX(18px); }
+.pref-toggle:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.pref-toggle:disabled { opacity: .55; cursor: wait; }
+@media (prefers-reduced-motion: no-preference) {
+  .pref-toggle::after { transition: transform .15s ease; }
+}
+@media (forced-colors: active) {
+  input.pref-toggle[type="checkbox"] { appearance: auto; }
+  .pref-toggle::before, .pref-toggle::after { display: none; }
+}
+@media (max-width: 600px) {
+  .startup-preference .panel-body { padding-inline: 16px; }
+  .pref-row { column-gap: 10px; }
+  .pref-inline-actions .btn, .pref-action .btn { min-height: 40px; }
+}
 .welcome-panel {
   padding: 30px;
   position: relative;
@@ -1848,6 +1939,22 @@ html:has(#store-drawer[open]) { overflow: hidden; }
   background: #fff3f4;
   color: #b04b58;
 }
+.chat-reasoning {
+  color: var(--muted);
+  font-size: 12px;
+}
+.chat-reasoning summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+.chat-reasoning-text {
+  margin-top: 6px;
+  padding-inline-start: 10px;
+  border-inline-start: 2px solid var(--line);
+}
+.chat-reasoning + .chat-answer:not(:empty) {
+  margin-top: 8px;
+}
 /* 补充被拒、又没处放的原文排在这里：能重发，也能显式丢掉。 */
 .nudge-unsent {
   display: flex;
@@ -2354,6 +2461,12 @@ dialog::backdrop {
   overflow-wrap: anywhere;
   margin: 10px 0;
 }
+.memory-background { overflow-wrap: anywhere; }
+.memory-background .row { flex-wrap: wrap; }
+.memory-background-full { margin: 10px 0; }
+.memory-background-full summary { color: var(--accent); cursor: pointer; }
+.memory-background-excerpt { color: var(--text); white-space: pre-wrap; }
+.memory-background-full[open] .memory-background-excerpt { display: none; }
 .memory-recall-reason,
 .memory-usage {
   font-size: 13px;

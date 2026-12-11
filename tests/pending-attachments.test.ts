@@ -30,8 +30,8 @@ function openPage(storage = new Map<string, string>()) {
     before(element: FakeElement) { nodes.set(element.id, element); }
     remove() { nodes.delete(this.id); }
   }
-  for (const id of ["content", "extension-nav", "store-drawer", "dialog", "login-form",
-    "refresh", "menu-toggle", "sidebar-scrim", "chat-input", "send", "composer-images", "connection-state"]) {
+  for (const id of ["content", "extension-nav", "store-drawer", "dialog", "login-form", "login-password-eye",
+    "password", "refresh", "menu-toggle", "sidebar-scrim", "chat-input", "send", "composer-images", "connection-state"]) {
     nodes.set(id, new FakeElement());
   }
   class FakeWebSocket {

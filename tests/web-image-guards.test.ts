@@ -266,7 +266,7 @@ const bootSession = async (t: TestContext, options: { appendMode: "throw-after-w
 
 const sendWithImage = (booted: any, input: any) => booted.sessions.chat(
   "s1", "看看这张", () => {}, undefined, "p", booted.route, false, undefined,
-  [{ mimeType: "image/png", data: Buffer.from(png, "base64") }], input,
+  input, undefined, undefined, [{ mimeType: "image/png", data: Buffer.from(png, "base64") }],
 );
 
 test("JSONL 已追加、元数据写失败：回读得到那行，图必须留着", async t => {
@@ -283,7 +283,7 @@ test("reopening the session after an index write failure can read the referenced
   const fixture = await bootSession(t, { appendMode: "throw-after-write" });
   const web = async (id: string, text: string, chunk: any, context: any, persona: string, images: any, input: TurnInput) => {
     try {
-      await fixture.sessions.chat(id, text, chunk, context, persona, fixture.route, false, undefined, images, input);
+      await fixture.sessions.chat(id, text, chunk, context, persona, fixture.route, false, undefined, input, undefined, undefined, images);
     } catch (error) {
       assert.equal(error, fixture.indexError);
       throw error;

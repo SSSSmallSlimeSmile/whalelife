@@ -9,6 +9,48 @@
       "requiredPlugins": [],
       "verifiedReleases": [
         {
+          "version": "0.26.1",
+          "hostRange": "0.1.3",
+          "platform": "win32",
+          "arch": "x64",
+          "dependencies": {},
+          "sourceCommit": "e2d898019654c2573861c22e0f96da18f08f7518",
+          "delivery": "github-release",
+          "verification": "market/official-builds.md",
+          "bundledPluginIds": [
+            "qq/gallery"
+          ],
+          "conditionalBundledPluginIds": [
+            "qq/gallery"
+          ],
+          "assetUrl": "https://github.com/iinukami/whalelife-plugin-qq/releases/download/v0.26.1/qq-0.26.1-win32-x64.wlpkg.gz",
+          "sha256": "04792f759ed4ba04175ad64a275bba2fc6a9dda0bb3eb61ab9da8d58db31c624",
+          "fileCount": 2925,
+          "sizeBytes": 235693787,
+          "inventorySha256": "6714be2dc65fa8b18943c1218c38eef68b6863b83b693e7ee110c65bb28f0553"
+        },
+        {
+          "version": "0.26.1",
+          "hostRange": "0.1.3",
+          "platform": "win32",
+          "arch": "x64",
+          "dependencies": {},
+          "sourceCommit": "e2d898019654c2573861c22e0f96da18f08f7518",
+          "delivery": "inventory",
+          "verification": "market/official-builds.md",
+          "bundledPluginIds": [
+            "qq/gallery"
+          ],
+          "conditionalBundledPluginIds": [
+            "qq/gallery"
+          ],
+          "sha256": "6714be2dc65fa8b18943c1218c38eef68b6863b83b693e7ee110c65bb28f0553",
+          "fileCount": 2925,
+          "sizeBytes": 440927,
+          "recognitionOnly": true,
+          "inventoryPath": "market/inventories/6714be2dc65fa8b18943c1218c38eef68b6863b83b693e7ee110c65bb28f0553.json"
+        },
+        {
           "version": "0.26.0",
           "hostRange": "0.1.3",
           "platform": "win32",
@@ -864,6 +906,51 @@
       "requiredPlugins": [],
       "verifiedReleases": [
         {
+          "version": "0.1.14",
+          "hostRange": "0.1.8",
+          "platform": "win32",
+          "arch": "x64",
+          "dependencies": {},
+          "sourceCommit": "9f9e73d4622edd6f1e2c6885cc6820320887918e",
+          "delivery": "github-release",
+          "verification": "market/official-builds.md",
+          "assetUrl": "https://github.com/iinukami/whalelife-plugin-games/releases/download/v0.1.14/games-0.1.14-win32-x64.wlpkg.gz",
+          "sha256": "778e1b39cf4e4b7638ba4a40aea3f16f2f3d215b22d08f96667c0fd1dfe5a5e7",
+          "fileCount": 26,
+          "sizeBytes": 75897,
+          "inventorySha256": "a6defcf85ef6bdd0879ad2ae13616dbeb7c2e79e9ee3cb6979ab61f152d541f8"
+        },
+        {
+          "version": "0.1.13",
+          "hostRange": "0.1.8",
+          "platform": "win32",
+          "arch": "x64",
+          "dependencies": {},
+          "sourceCommit": "d94b334bb0d6aad5f6325488e02b091b55fad48e",
+          "delivery": "github-release",
+          "verification": "market/official-builds.md",
+          "assetUrl": "https://github.com/iinukami/whalelife-plugin-games/releases/download/v0.1.13/games-0.1.13-win32-x64.wlpkg.gz",
+          "sha256": "e0f92a5e8642725a56b17f1fc54a127279867bf453e0ee1008cc90ac6b3c8c85",
+          "fileCount": 25,
+          "sizeBytes": 74151,
+          "inventorySha256": "be234f1fa50703057944015cff81132a28abee948856443dc0073d077cd58f52"
+        },
+        {
+          "version": "0.1.12",
+          "hostRange": "0.1.8",
+          "platform": "win32",
+          "arch": "x64",
+          "dependencies": {},
+          "sourceCommit": "72bac82fe6479d5e9990f0da383eed044d959f39",
+          "delivery": "github-release",
+          "verification": "market/official-builds.md",
+          "assetUrl": "https://github.com/iinukami/whalelife-plugin-games/releases/download/v0.1.12/games-0.1.12-win32-x64.wlpkg.gz",
+          "sha256": "74e6eb118586629f6f0bd43819db30c3a404c4b8ab2a0d3a997d03d30934b07d",
+          "fileCount": 25,
+          "sizeBytes": 72616,
+          "inventorySha256": "74665eee8295540d02987dcdce797bf2f974236842e32e986e1b035ac3357f92"
+        },
+        {
           "version": "0.1.11",
           "hostRange": "0.1.8",
           "platform": "win32",
@@ -877,6 +964,21 @@
           "fileCount": 25,
           "sizeBytes": 71683,
           "inventorySha256": "b00605eccb1ba64247bf15b7aadafb36ee4c652cf2434518072738117a56a369"
+        },
+        {
+          "version": "0.1.11",
+          "hostRange": "0.1.8",
+          "platform": "win32",
+          "arch": "x64",
+          "dependencies": {},
+          "sourceCommit": "4f45b47ae3fa0f69a9aea54e6f0030a638198d95",
+          "delivery": "inventory",
+          "verification": "market/official-builds.md",
+          "sha256": "4970aac488bfa457524615d9566460e6153922f7c901230e7803044149ad8920",
+          "fileCount": 25,
+          "sizeBytes": 3723,
+          "recognitionOnly": true,
+          "inventoryPath": "market/inventories/4970aac488bfa457524615d9566460e6153922f7c901230e7803044149ad8920.json"
         }
       ]
     },
@@ -889,6 +991,40 @@
         "games"
       ],
       "verifiedReleases": [
+        {
+          "version": "0.9.10",
+          "hostRange": "0.1.8",
+          "platform": "win32",
+          "arch": "x64",
+          "dependencies": {
+            "games": "0.1.5"
+          },
+          "sourceCommit": "9d6ed8248cf0bbf0c175169c09c786b4f52e478c",
+          "delivery": "github-release",
+          "verification": "market/official-builds.md",
+          "assetUrl": "https://github.com/iinukami/whalelife-plugin-whale-bay/releases/download/v0.9.10/whale-bay-shops-0.9.10-win32-x64.wlpkg.gz",
+          "sha256": "016557ccb67aa435008aa45de2a2538788636dcef3e1665575f9d517dfe01cd4",
+          "fileCount": 31,
+          "sizeBytes": 1878761,
+          "inventorySha256": "d9fd920494a970765b7fd26cbf04bd6e460b85f4db8a2cf69f35a06c601bd642"
+        },
+        {
+          "version": "0.9.8",
+          "hostRange": "0.1.8",
+          "platform": "win32",
+          "arch": "x64",
+          "dependencies": {
+            "games": "0.1.5"
+          },
+          "sourceCommit": "2f876b1a70bafdbe85c847865c7407eaa87e7af2",
+          "delivery": "github-release",
+          "verification": "market/official-builds.md",
+          "assetUrl": "https://github.com/iinukami/whalelife-plugin-whale-bay/releases/download/v0.9.8/whale-bay-shops-0.9.8-win32-x64.wlpkg.gz",
+          "sha256": "cbb6c6f93fbb7fb3d9fe299e3cedc863aeb71a4e4869676d70ae500a86ca73af",
+          "fileCount": 31,
+          "sizeBytes": 1877637,
+          "inventorySha256": "fa2043510f03a6bb8660c52d6d619d893203340df52f9bbaf2bb0a6ca7377f16"
+        },
         {
           "version": "0.9.7",
           "hostRange": "0.1.8",
@@ -905,6 +1041,40 @@
           "fileCount": 31,
           "sizeBytes": 1876959,
           "inventorySha256": "7f497faaf8884b824bb47f4e317c6c0dd16ea29211becfea8131185c31276e01"
+        },
+        {
+          "version": "0.9.7",
+          "hostRange": "0.1.8",
+          "platform": "win32",
+          "arch": "x64",
+          "dependencies": {
+            "games": "0.1.5"
+          },
+          "sourceCommit": "9236a160c2ef3b07150f35621a71c390cadbdd4f",
+          "delivery": "inventory",
+          "verification": "market/official-builds.md",
+          "sha256": "193667593772d5b41b3a3278c3a51ba6a8d906e8798f429d850372952affdfdd",
+          "fileCount": 31,
+          "sizeBytes": 4692,
+          "recognitionOnly": true,
+          "inventoryPath": "market/inventories/193667593772d5b41b3a3278c3a51ba6a8d906e8798f429d850372952affdfdd.json"
+        },
+        {
+          "version": "0.9.9",
+          "hostRange": "0.1.8",
+          "platform": "win32",
+          "arch": "x64",
+          "dependencies": {
+            "games": "0.1.5"
+          },
+          "sourceCommit": "223a7da08596716ce7afe8acc92fa42aaf1a30ec",
+          "delivery": "inventory",
+          "verification": "market/official-builds.md",
+          "sha256": "430bbec3ec9086b7705d0f2eb3cdc4665140aaff3649dd9f8d14bcc12792e8da",
+          "fileCount": 31,
+          "sizeBytes": 4692,
+          "recognitionOnly": true,
+          "inventoryPath": "market/inventories/430bbec3ec9086b7705d0f2eb3cdc4665140aaff3649dd9f8d14bcc12792e8da.json"
         }
       ]
     }

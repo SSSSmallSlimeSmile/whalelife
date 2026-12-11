@@ -20,6 +20,8 @@ import { setTimeout as delay } from "node:timers/promises";
 import { outgoingMessage } from "./channel-history.ts";
 import { captureAtomicWriteFailure, storageErrorCode, storageFailureDetails } from "./storage-errors.ts";
 import type { Logger } from "./logger.ts";
+import { backgroundRows, existingBackground, type BackgroundIdentity, type PreparedSessionBackground } from "./session-background.ts";
+import type { SessionBackgroundReceipt } from "./plugin-api.ts";
 export const safeId = (id: string) => {
   if (typeof id !== "string" || !/^[a-zA-Z0-9_-]{1,100}$/.test(id))
     throw Error("会话 ID 无效");
@@ -673,6 +675,42 @@ export class Memory {
       items: newest.map(entry => entry.row), positions: newest.map(entry => entry.at), total,
       start: newest[0]?.at ?? 0, end: newest.length ? newest[newest.length - 1].at + 1 : 0, hasMore,
     };
+  }
+  appendContext(input: PreparedSessionBackground, identity: BackgroundIdentity, beforeWrite: () => void): Promise<SessionBackgroundReceipt> {
+    return this.serial(async () => {
+      beforeWrite();
+      const id = safeId(input.sessionId), index = await this.sessionIndex(), previous = indexSessionMeta(index, id);
+      if (!previous || previous.deleted) throw Error("背景会话不存在或已删除");
+      await directory(this.sessionDir(id));
+      const saved = existingBackground(input, await this.readSession(id));
+      beforeWrite();
+      if (saved) return saved;
+      const ts = new Date().toISOString(), rows = backgroundRows(input, identity, ts);
+      const file = join(this.sessionDir(id), "episodes", ts.slice(0, 7) + ".jsonl");
+      await directory(dirname(file));
+      let raw = "";
+      try {
+        const info = await lstat(file);
+        if (!info.isFile() || info.isSymbolicLink()) throw Error("背景记录文件不能是链接或目录");
+        raw = await readFile(file, "utf8");
+      } catch (error: any) { if (error.code !== "ENOENT") throw error; }
+      // Never repair or truncate unrelated history as part of this new API.
+      for (const line of raw.split("\n")) if (line.trim()) JSON.parse(line);
+      beforeWrite();
+      await atomic(file, raw + (raw && !raw.endsWith("\n") ? "\n" : "") + rows.map(row => JSON.stringify(row) + "\n").join(""));
+      // The episode replacement is the commit. Index and mirror failures cannot
+      // turn this success into a false failure or cause a caller to write twice.
+      const warn = () => {
+        try { this.logger.warn("会话背景已保存，元数据或通知更新失败", { session: id, group_id: input.id }); } catch {}
+      };
+      index.sessions = { ...index.sessions, [id]: { ...previous, file: relative(this.root, file).split(sep).join("/"), format: 2, updatedAt: ts } };
+      try { await atomic(join(this.root, "index.json"), JSON.stringify(index, null, 2)); }
+      catch { warn(); }
+      try { await atomic(join(this.sessionDir(id), "session.json"), JSON.stringify(index.sessions[id], null, 2)); }
+      catch { warn(); }
+      for (const row of rows) { try { this.notify("memory/recorded", row); } catch { warn(); } }
+      return { id: input.id, recordIds: [...input.recordIds], duplicate: false };
+    });
   }
   appendEvent(line: any, options: { once?: boolean } = {}) {
     return this.serial(async () => {

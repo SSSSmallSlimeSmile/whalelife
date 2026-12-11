@@ -4,9 +4,9 @@
 
 简体中文 · [English](README.en.md)
 
-WhaleLife 是本地运行的 AI 伙伴框架。你可以在 QQ 和网页里与它聊天，通过插件让它浏览网页、看 B 站或使用电脑。主干统一管理它的人格、会话和记忆，让这些入口与能力围绕**同一个它**工作。
+WhaleLife 是本地运行的 AI 伙伴框架。你可以在 QQ 和网页里与它聊天，通过插件让它浏览网页、看 B 站或使用电脑，也可以邀它一起玩桌游。主干统一管理它的人格、会话和记忆，让这些入口与能力围绕**同一个它**工作。
 
-[开始使用](#开始使用) · [插件目录](market/README.md) · [使用指南](architecture/USAGE.md) · [交流与参与](#交流与参与)
+[开始使用](#开始使用) · [插件目录](market/README.md) · [开发社区游戏](#开发社区游戏) · [使用指南](architecture/USAGE.md) · [交流与参与](#交流与参与)
 
 ![WhaleLife：同一个大脑，用人格、会话与记忆连接不同渠道和插件能力](architecture/assets/conversation-continuity.svg)
 
@@ -32,10 +32,12 @@ WhaleLife 是本地运行的 AI 伙伴框架。你可以在 QQ 和网页里与�
 2. 配置好 DSH 后，新建对话，把下面这段话发给它：
 
    ```text
-   请帮我安装 WhaleLife，只装主干。项目地址是 https://github.com/iinukami/whalelife 。装好后帮我启动，把控制台的网址发给我。
+   请从 https://github.com/iinukami/whalelife 安装 WhaleLife，只装主干。如果还没运行，请在我能看到的终端窗口里启动。确认本机控制台能访问后，把实际网址发到这段对话里。
    ```
 
-安装后，在控制台的「模型服务」添加模型，在「使用配置」选择模型与人格，然后打开「对话」。可以从默认人格「鲸鲸」开始，也可以新建自己的人格。
+控制台就是平时配置模型和聊天的网页。在桌面上启动 WhaleLife 后，默认浏览器会自动打开控制台。想手动打开，可以在「概览」底部关闭「启动时自动打开控制台」，以后用 DSH 发来的链接进入。
+
+第一次使用时，在「模型服务」添加模型，在「使用配置」选择模型与人格，然后打开「对话」。可以从默认人格「鲸鲸」开始，也可以新建自己的人格。
 
 <details>
 <summary>手动安装（Node.js 24 或更新版本）</summary>
@@ -59,11 +61,14 @@ WhaleLife 是本地运行的 AI 伙伴框架。你可以在 QQ 和网页里与�
 | 为它增加的能力 | 插件 |
 | --- | --- |
 | 在 QQ 延续交流、浏览 QQ 空间 | [QQ](https://github.com/iinukami/whalelife-plugin-qq) · [QQ 空间](https://github.com/iinukami/whalelife-plugin-qzone) |
+| 和当前聊天的伙伴同桌玩游戏 | [游戏平台](https://github.com/iinukami/whalelife-plugin-games) · [鲸湾商街](https://github.com/iinukami/whalelife-plugin-whale-bay) |
 | 形成意图，按配置主动调用能力 | [自主性](https://github.com/iinukami/whalelife-plugin-autonomy) |
 | 搜索和阅读网页、浏览 B 站 | [网上冲浪](https://github.com/iinukami/whalelife-plugin-surf) · [B 站](https://github.com/iinukami/whalelife-plugin-bilibili) |
 | 管理图片、理解视听内容 | [图库](https://github.com/iinukami/whalelife-plugin-gallery) · [视听理解](https://github.com/iinukami/whalelife-plugin-vision) |
 
 QQ 空间依赖 QQ，B 站依赖网上冲浪。更多作品见[插件目录](market/README.md)；已启动本机服务时可[直接打开插件商店](http://127.0.0.1:9270/#market)。
+
+**想一起玩一局？** 在插件商店选《鲸湾商街》，安装时会列出它需要的「游戏平台」。从「游戏平台 设置」进入大厅，打开《鲸湾商街》，开桌时邀请当前聊天的伙伴。你们可以边掷骰、买店、收租，边聊下一步怎么走。结算后，伙伴默认会把自己写的局后感想带回原会话。你也可以选择带回完整公开对局，或只在本地留档。
 
 ## 更新 WhaleLife
 
@@ -74,6 +79,14 @@ QQ 空间依赖 QQ，B 站依赖网上冲浪。更多作品见[插件目录](mar
 **交流 QQ 群：962935021** · [反馈问题](https://github.com/iinukami/whalelife/issues)
 
 欢迎分享使用体验，也欢迎开发插件，让它学会新的本事。开发前请先阅读[主干现状](architecture/STATUS.md)与[插件契约](architecture/PLUGINS.md)。
+
+### 开发社区游戏
+
+想在游戏大厅里加一款自己的游戏？在独立仓库把它做成 `games` 的子插件。你来定义每位玩家能看到什么、轮到谁、能做哪些动作，以及怎样判定胜负。游戏平台负责大厅、邀请当前聊天的伙伴入座、桌聊和局后记录。
+
+1. 按[游戏作者接入指南](https://github.com/iinukami/whalelife-plugin-games/blob/main/GAME-AUTHORS.md)跑通[拿石子示例](https://github.com/iinukami/whalelife-plugin-games/tree/main/examples/take-stones)。两名玩家轮流拿石子，拿到最后一颗的获胜。
+2. 换上自己的游戏 ID 和规则。示例在 `plugin.yaml` 中声明 `depends: [games, web]`，用 `games` 的 `registerGame` 注册规则，用宿主的 `web` 服务显示棋盘。[游戏平台契约](https://github.com/iinukami/whalelife-plugin-games/blob/main/CONTRACT.md)
+3. 想让别人从商店安装时，在自己的仓库发布游戏包，使用完整 ID `games/<游戏短ID>` 投稿，并注明实测的游戏平台版本。[社区打包与投稿指南](market/community-packages.md#作者打包)
 
 ### 社区插件投稿与审核
 

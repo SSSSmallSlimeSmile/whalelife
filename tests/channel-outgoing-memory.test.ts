@@ -379,3 +379,69 @@ test("legacy receipts without plugin origin replace their experience preview and
   const scoped = await f.engine.search("shared", query, { manual: true, revision, persistTrace: false });
   assert.deepEqual(scoped.items, [], "neither unknown-persona full text nor its old preview may bypass persona scope");
 });
+
+function displayRef(deliveryId: string, account = "review", plugin = "reader") {
+  return { plugin, channel: "mock", account, sessionId: "shared", peer: "friend", messageId: "message-" + deliveryId, deliveryId };
+}
+
+test("receipt descriptions use only the registered owner, account and requested delivery IDs", async t => {
+  const f = await fixture(t);
+  const lookedUp: string[][] = [];
+  const adapter = { id: "mock", account: "review", send: async (message: OutgoingMessage) => { f.sends.push(message); } };
+  f.channels.register({
+    ...adapter, async describeDeliveries(entries) {
+      lookedUp.push(entries.map(entry => entry.deliveryId));
+      return [
+        { deliveryId: "two", action: "接话", sentParts: 2 },
+        { deliveryId: "unknown", sentParts: 9 },
+        { deliveryId: "other-owner", sentParts: 3 },
+        { deliveryId: "other-account", sentParts: 4 },
+        { deliveryId: "wrong-channel", sentParts: 4 },
+        { deliveryId: "invalid", sentParts: -1 },
+        { deliveryId: "fractional", sentParts: 1.5 },
+      ];
+    },
+  }, "reader");
+  const result = await f.channels.describeDeliveries([
+    displayRef("two"), displayRef("invalid"), displayRef("fractional"),
+    displayRef("other-owner", "review", "unrelated-plugin"),
+    displayRef("other-account", "one", "adapter"), // An existing adapter without the optional callback.
+    { ...displayRef("wrong-channel"), channel: "another" },
+  ], new AbortController().signal);
+  assert.deepEqual(lookedUp, [["two", "invalid", "fractional"]]);
+  assert.deepEqual(result, new Map([["two", { action: "接话", sentParts: 2 }]]));
+  assert.deepEqual(f.sends, []);
+  assert.deepEqual(f.requests, []);
+});
+
+test("failed or cancelled receipt descriptions do not send or replace confirmed data elsewhere", { timeout: 3000 }, async t => {
+  const f = await fixture(t);
+  const adapter = { id: "mock", send: async (message: OutgoingMessage) => { f.sends.push(message); } };
+  f.channels.register({ ...adapter, account: "down", async describeDeliveries() { throw new Error("offline"); } }, "reader");
+  f.channels.register({
+    ...adapter, account: "up", async describeDeliveries() { return [{ deliveryId: "ok", sentParts: 1 }]; },
+  }, "reader");
+  const partial = await f.channels.describeDeliveries([displayRef("down", "down"), displayRef("ok", "up")]);
+  assert.deepEqual(partial, new Map([["ok", { sentParts: 1 }]]));
+
+  const entered = deferred(), release = deferred();
+  t.after(release.resolve);
+  let adapterSignal: AbortSignal | undefined;
+  f.channels.register({
+    ...adapter, account: "slow", async describeDeliveries(entries, { signal }) {
+      adapterSignal = signal;
+      entered.resolve();
+      await release.promise;
+      return [{ deliveryId: entries[0].deliveryId, sentParts: 2 }];
+    },
+  }, "reader");
+  const controller = new AbortController();
+  const pending = f.channels.describeDeliveries([displayRef("cancelled", "slow")], controller.signal);
+  await entered.promise;
+  controller.abort();
+  assert.deepEqual(await pending, new Map());
+  assert.equal(adapterSignal?.aborted, true);
+  release.resolve();
+  assert.deepEqual(f.sends, []);
+  assert.deepEqual(f.requests, []);
+});

@@ -278,6 +278,8 @@ const reply = await ctx.sessions.enqueueTransient({
 
 ### 思考模式工具协议
 
+Google 官方 Gemini 的流式工具调用有时只有调用 ID，没有分片序号。主干按调用归并，并保留 Google 随该项返回的可选 `extra_content.google.thought_signature`。完整会话自动把签名随原工具调用回传。直接使用 `ctx.llm.chat()` 构造续轮的插件，应将 `reply.toolCalls[i].extra_content` 原样放回对应的 `assistant.tool_calls[i]`，不把签名写进聊天正文或记忆。
+
 思考模式工具协议：ChatReply与ChatMessage兼容新增可选reasoning_content。流式响应同时识别字符串reasoning别名，统一以reasoning_content返回；两者分别累计，标准字段优先（含显式空字符串），不重复拼接；null或非字符串不当作正文，完全缺失时仍省略。reasoning_tokens只保留为用量，不用于补造正文；结构化reasoning_details保留于原始诊断，不转换为协议思考文本。原始llm.chat调用者自行按供应商协议回传；完整sessions链路会收集流式原值，并在本轮每次工具续轮中原样携带，不作为onChunk文字、不自动存入经历或认知。本轮结束后丢弃，避免临时输入经思考数据进入未来记忆。对于DeepSeek（官方地址或deepseek模型名）以及明确thinking.type=enabled的兼容接口，启用工具时将已完成历史包装为带原角色、正文和来源的历史引用，不将缺少思考数据的旧assistant记录冒充未完成的协议续轮，默认不补造reasoning_content。历史仍受原上下文窗口与预算控制，引用转义开销和当轮思考字段均纳入请求预算。显式关闭thinking或无工具时保留普通历史消息表示。若此模式下工具响应未提供必须的字段，报出明确错误并停止该工具调用，不自动重试或关闭用户思考设置。规则依据[DeepSeek思考工具调用文档](https://api-docs.deepseek.com/guides/thinking_mode/#tool-calls)。
 
 按模型可选配置 `reasoning_compatibility`，省略时上述默认行为不变。`response_field` 指向流式 `choices[0].delta` 内的字符串字段（支持有限安全点路径），`request_field` 指定 assistant 消息的回传字段；主干仍向插件返回统一的 `reasoning_content`。配置只在宿主本地转换协议，不作为模型请求参数发送。`models.connection()` 兼容新增同名可选属性，插件自行使用 SDK/HTTP 时自行决定是否适配；已有插件无须修改。空串、null、缺失分别处理，结构化签名或加密思考不能用文本映射替代。
@@ -294,6 +296,34 @@ const reply = await ctx.sessions.runTransient({
   origin: { action: "本轮检查" }, signal,
 });
 ```
+
+### 静默会话背景（兼容新增）
+
+插件可用 `typeof ctx.sessions.appendContext === "function"` 探测此入口，将已经发生的经历、已经写好的内容静默保存到指定主干会话。它不调用模型，不生成用户或助手聊天消息，也不发送 `channel/message`、`channel/reply`。普通工具回执、`recordExperience`、`saveDocument` 和未使用此入口的插件继续保持原语义；通用文档不会因此自动注入，意图和主动执行仍由插件负责。
+
+```ts
+if (typeof ctx.sessions.appendContext !== "function") {
+  throw new Error("请更新 WhaleLife：当前宿主不支持静默保存会话背景");
+}
+const receipt = await ctx.sessions.appendContext({
+  sessionId: originalSessionId, // 开始业务时固定，不在结束时重新读取当前选择
+  persona: originalPersonaId,
+  key: "activity-42/reflection-v1", // 本插件、该会话和人格内的稳定键
+  parts: [reflectionText],         // 原文；长资料按原顺序分片，一次提交全部分片
+  author: "persona",              // 插件声明原文由该人格撰写；缺省为 plugin
+  origin: { platform: "example", action: "活动感想" },
+  occurred_at: "2026-12-09T10:00:00+08:00", // 可省略；仅有明确发生时间时填写
+});
+// { id: 稳定批次ID, recordIds: 按分片顺序的记录ID, duplicate: 是否已保存过 }
+```
+
+- `sessionId`、`persona` 必须明确指定且存在；不会新建会话、切换当前会话或当前人格，也不要求存在可调用的模型。插件归属由宿主确定，调用方不能冒充其他插件。人格名称与版本记录保存时的身份快照。
+- `key` 为1–128字符的非空稳定键。`parts` 为1–128个非空字符串；每片最多32,000个Unicode码点，合计最多1,000,000个。原文、空格和片序保留；超限拒绝整批，不截断。`author` 只接受 `persona` 或 `plugin`；前者表示插件报告内容由指定人格撰写，不等于宿主核验了内容真实性。`origin` 仅使用现有的 `platform`、`action` 描述字段，`occurred_at` 为带时区的有效ISO时间。
+- 整批在记忆写入队列中一次原子提交。相同插件、会话、人格和键的重投，全部内容与描述信息相同则返回原ID、`duplicate:true`；内容、顺序或描述不同则报 `code: "CONTEXT_KEY_CONFLICT"`，不覆盖旧记录。需要保存新的修订时使用新的业务键。不要在重试时改变发生时间或原文。
+- 保存不占用会话生成队列，可以在工具内部等待保存完成，不会因此再次生成回复或执行工具。保存成功后开始的下一轮可读取它；已经组装中的请求不追加入参。停用、关闭或维护前尚未开始落盘的请求会拒绝；原子提交开始后取消不能承诺没有保存，调用方可在恢复后用原键核对，不能用新键盲目重试。
+- 内容作为有来源、原作者与时间的背景引用进入该会话的正常上下文，不依赖关键词或自动召回开关，不当作新用户发言或系统指令。`history_enabled:false` 及隔离任务排除它；`history_scope:session` 随本会话历史共享，`persona` 范围遵守当前人格版本的最近连续历史段。其他人格迟到的背景不构成人格切换，不切断当前人格历史。它不会自动进入其他会话或共享记忆空间。
+- 保存本身不产生模型用量；后续发送这些原文会占上下文和输入token，按现有统计计入。开启日记后可按完整分片边界归档，来源仍有稳定ID与哈希；关闭自动日记时保留原文，超过容量按既有策略报错，不额外截断。旧 `legacy` 历史模式仍遵循其原有窗口与整理规则。
+- 记录位于所属会话的 `episodes`。「记忆管理 → 记忆检索」可在该会话中按原文或来源查找背景，查看保存时的作者及各分片。升级前已保存的背景也从原档读取。检索页只读，不会把这些原文再次注入模型。原始档案与 `memory.readSession` 仍可检查，普通聊天分页不显示成对话气泡。备份、恢复和会话删除沿用会话生命周期；插件停用不抹除已经保存的经历。旧宿主应明确提示不支持，禁止静默退回 `sessions.run` 请求模型“确认收到”。
 
 ### 完整上下文、日记与容量状态（2026-11-08兼容新增）
 

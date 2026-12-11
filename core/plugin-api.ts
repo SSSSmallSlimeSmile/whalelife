@@ -95,14 +95,15 @@ export interface ToolsAPI {
 export type ChatContentPart = { type: "text"; text: string } | {
   type: "image_url"; image_url: { url: string; detail?: "auto" | "low" | "high" };
 };
+type ToolProtocolExtras = { extra_content?: { google: { thought_signature: string } } };
 export interface ChatMessage {
   role: "system" | "user" | "assistant" | "tool";
   /** Content arrays are supported for user messages on compatible vision models. */
   content: string | null | ChatContentPart[];
-  /** Provider protocol data, not user-visible content or a memory record. */
+  /** Original provider protocol text, kept separate from the reply body and conversation memory. */
   reasoning_content?: string;
   tool_call_id?: string;
-  tool_calls?: { id: string; type: "function"; function: { name: string; arguments: string } }[];
+  tool_calls?: ({ id: string; type: "function"; function: { name: string; arguments: string } } & ToolProtocolExtras)[];
 }
 export interface ModelUsage {
   prompt_tokens?: number;
@@ -123,7 +124,7 @@ export interface ChatReply {
   reasoning_content?: string;
   /** Provider completion status, when supplied. "length" means output was truncated. */
   finish_reason?: string;
-  toolCalls: { id: string; name: string; arguments: string }[];
+  toolCalls: ({ id: string; name: string; arguments: string } & ToolProtocolExtras)[];
   usage?: ModelUsage;
 }
 export interface LLMAPI { chat(options: ChatOptions): Promise<ChatReply>; }
@@ -157,6 +158,19 @@ export type TransientTask = {
 export type SessionTransientRun = SessionRun & { context?: TransientContext; task?: TransientTask };
 export type SessionQueuedTransientRun = SessionQueuedRun & { context?: TransientContext; task?: TransientTask };
 export type SessionInfo = { id: string; name: string; updatedAt?: string };
+/** One immutable, ordered batch of plugin background for an explicit session/persona. */
+export type SessionBackgroundInput = {
+  sessionId: string;
+  persona: string;
+  /** Stable within this plugin, session and persona. Same key with different data conflicts. */
+  key: string;
+  /** 1–128 nonblank parts, each at most 32,000 Unicode code points; total at most 1,000,000. */
+  parts: readonly string[];
+  author?: "persona" | "plugin";
+  origin?: OriginDetails;
+  occurred_at?: string;
+};
+export type SessionBackgroundReceipt = { id: string; recordIds: string[]; duplicate: boolean };
 export interface ContextPolicy {
   /** Enables future automatic diary generation; disabling keeps valid saved diaries in history. */
   diary_enabled?: boolean;
@@ -208,6 +222,8 @@ export interface SessionAPI {
   current(): Promise<string>;
   /** Optional compatibility addition: read the default persona ID, then pass it explicitly to pin later runs. */
   currentPersona?(): Promise<string>;
+  /** Optional: persist background without a model call or a user/assistant message. */
+  appendContext?(input: SessionBackgroundInput): Promise<SessionBackgroundReceipt>;
   context(id: string, persona: string): Promise<SessionContext>;
   run(input: SessionRun): Promise<string>;
   /** The input is plugin context for this run only; it is never saved as a user message. */
@@ -274,13 +290,23 @@ export type IncomingMessageData = {
   /** Transient images from the sender. For image-only messages use text: "". */
   images?: ChannelImage[];
 };
-export type OutgoingMessage = { channel: string; account: string; peer: string; sessionId: string; text: string; deliveryId: string; replyTo?: string; transient?: true };
+export type OutgoingMessage = {
+  channel: string; account: string; peer: string; sessionId: string; text: string; deliveryId: string; replyTo?: string; transient?: true;
+  /** Optional, one-time display text from the final model response. Absent on retries and direct sends. */
+  reasoning?: string;
+};
+export type DeliveryReference = { sessionId: string; peer: string; messageId: string; deliveryId: string };
+export type DeliveryDisplay = { action?: string; sentParts?: number };
 export type ChannelAdapter = {
   id: string; name?: string; account: string; persona?: string; permission?: Permission;
   /** Follow the active host persona for each new turn. Mutually exclusive with persona. */
   personaMode?: "active";
+  /** Opt in to a separate reasoning field on replies when the user enables channel display in the host. */
+  receiveReplyReasoning?: boolean;
   /** Optional fallback when the main model explicitly rejects image input. */
   describeImages?(input: { peer: string; messageId: string; images: ChannelImage[] }, context: { signal: AbortSignal }): Promise<string>;
+  /** Read-only inspection of confirmed outgoing deliveries. Return known display facts only; never send or retry. */
+  describeDeliveries?(entries: DeliveryReference[], context: { signal: AbortSignal }): Promise<({ deliveryId: string } & DeliveryDisplay)[]>;
   send(message: OutgoingMessage, options: { signal: AbortSignal }): Promise<void>;
 };
 export type ChannelResult = {

@@ -69,13 +69,20 @@ export class ReasoningAccumulator {
   private mapped: string | undefined;
   private config: ReasoningCompatibility | undefined;
   constructor(config?: ReasoningCompatibility) { this.config = validateReasoningCompatibility(config); }
-  push(delta: unknown) {
+  push(delta: unknown, display?: (text: string, replace?: boolean) => void) {
     const standard = ownString(delta, "reasoning_content"), alias = ownString(delta, "reasoning");
+    // Some gateways switch from the alias to the canonical field mid-response.
+    const replaceAlias = this.standard === undefined && Boolean(this.alias);
     if (standard !== undefined) this.standard = (this.standard ?? "") + standard;
     if (alias !== undefined) this.alias = (this.alias ?? "") + alias;
     if (this.config?.response_field) {
       const mapped = ownString(delta, this.config.response_field);
       if (mapped !== undefined) this.mapped = (this.mapped ?? "") + mapped;
+      if (mapped) display?.(mapped);
+    } else if (standard !== undefined) {
+      if (standard || replaceAlias) display?.(standard, replaceAlias);
+    } else if (this.standard === undefined && alias) {
+      display?.(alias);
     }
   }
   value(fillForToolResponse = false): string | undefined {

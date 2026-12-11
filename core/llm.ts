@@ -6,11 +6,13 @@ import type { Logger } from "./logger.ts";
 import type { ModelTool } from "./plugin-api.ts";
 import type { RegisteredToolOrder } from "./tool-order.ts";
 import {
+  isOfficialGemini,
   modelConfigurationError,
   validateModelParameters,
 } from "./model-config.ts";
 import { withModelResponse, modelErrorMessage, upstreamModelError, channelUsage } from "./model-http.ts";
 import { channelImagesArePrivate } from "./channel-images.ts";
+import { reasoningLanguageMessages } from "./reasoning-language.ts";
 import type { Diagnostics } from "./diagnostics.ts";
 import {
   validateReasoningCompatibility, readReasoningDelta, ReasoningAccumulator, encodeReasoningMessages,
@@ -32,6 +34,20 @@ function orderedRequestTools(tools: ModelTool[], registeredOrder?: RegisteredToo
     const left = a.function.name, right = b.function.name;
     return left < right ? -1 : left > right ? 1 : 0;
   });
+}
+
+// Google's stream can send a complete call without an OpenAI delta index.
+function geminiToolIndex(delta: any, calls: any[]) {
+  if (delta.index != null) {
+    if (Number.isSafeInteger(delta.index) && delta.index >= 0) return delta.index;
+    throw Error("Gemini 工具响应包含无效的调用序号");
+  }
+  if (delta.id) {
+    const existing = calls.findIndex(call => call?.id === delta.id);
+    return existing >= 0 ? existing : calls.length;
+  }
+  if (calls.length === 1 && !delta.function?.name) return 0;
+  throw Error("Gemini 工具响应分片缺少可关联的调用 ID 或序号");
 }
 export class LLM {
   logger: Logger;
@@ -90,7 +106,7 @@ export class LLM {
             ? { max_tokens: opts.max_tokens }
             : {}),
           model: opts.provider.model,
-          messages: encodeReasoningMessages(opts.messages, compatibility),
+          messages: encodeReasoningMessages(reasoningLanguageMessages(opts.messages, opts.provider.reasoning_language), compatibility),
           stream: true,
           stream_options: { include_usage: true },
           ...(opts.tools?.length ? { tools: await orderedRequestTools(opts.tools, registeredOrder) } : {}),
@@ -104,6 +120,7 @@ export class LLM {
             usage: any;
           const reasoning = new ReasoningAccumulator(compatibility);
           const calls: any[] = [];
+          const gemini = isOfficialGemini(opts.provider);
           const decoder = new TextDecoder();
           let done = false;
           const consume = (line: string) => {
@@ -146,7 +163,7 @@ export class LLM {
             const delta = choice?.delta;
             if (opts.onProtocolDelta && delta && typeof delta === "object")
               opts.onProtocolDelta(structuredClone(delta));
-            reasoning.push(delta);
+            reasoning.push(delta, opts.onReasoning);
             const currentReasoning = reasoning.value();
             trace?.finish({ ...(currentReasoning === undefined ? {} : { reasoning_content: currentReasoning }) });
             if (delta?.content) {
@@ -155,7 +172,8 @@ export class LLM {
               opts.onChunk?.(delta.content);
             }
             for (const c of delta?.tool_calls ?? []) {
-              const item = (calls[c.index] ??= {
+              const index = gemini ? geminiToolIndex(c, calls) : c.index;
+              const item = (calls[index] ??= {
                 id: "",
                 name: "",
                 arguments: "",
@@ -163,6 +181,9 @@ export class LLM {
               if (c.id) item.id = c.id;
               if (c.function?.name) item.name += c.function.name;
               if (c.function?.arguments) item.arguments += c.function.arguments;
+              const signature = c.extra_content?.google?.thought_signature;
+              if (gemini && typeof signature === "string" && signature.length)
+                item.extra_content = { google: { thought_signature: signature } };
             }
             trace?.finish({ text, tool_calls: calls.filter(Boolean) });
           };

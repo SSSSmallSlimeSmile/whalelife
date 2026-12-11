@@ -42,7 +42,7 @@ test("plugin management opens the store drawer and public catalog links still wo
     ["assets/whale.svg", "image/svg+xml"], ["catalog.json", "application/json"],
     ["official-releases.json", "application/json"],
   ]);
-  const ids = ["qq", "qzone", "autonomy", "gallery", "surf", "bilibili", "vision", "computer"];
+  const ids = ["qq", "qzone", "autonomy", "gallery", "surf", "bilibili", "vision", "computer", "games", "whale-bay-shops"];
   for (const [file, mime] of paths) {
     const asset = await fetch(new URL(file + "?cache=1", market));
     assert.equal(asset.status, 200, file);
@@ -69,6 +69,9 @@ test("plugin management opens the store drawer and public catalog links still wo
 test("console config API persists model selection, protects secrets and changes the next chat request", async () => {
   const requested: string[] = [];
   const systemPrompts: string[] = [];
+  let allowAnswer!: () => void;
+  const firstDisplay = new Promise<void>(resolve => { allowAnswer = resolve; });
+  let checkLiveStream = false;
   const provider = createServer(async (req, res) => {
     let raw = "";
     for await (const chunk of req) raw += chunk;
@@ -91,6 +94,12 @@ test("console config API persists model selection, protects secrets and changes 
       requested.push(body.model);
       systemPrompts.push(body.messages[0].content);
       res.setHeader("Content-Type", "text/event-stream");
+      if (checkLiveStream) {
+        checkLiveStream = false;
+        res.write('data: {"choices":[{"delta":{"reasoning_content":"synthetic-display-only"}}]}\n\n');
+        // The provider cannot produce the answer until the WebSocket client has received the thought.
+        await firstDisplay;
+      }
       return res.end(
         "data: " +
           JSON.stringify({
@@ -168,6 +177,25 @@ test("console config API persists model selection, protects secrets and changes 
       /text\/css/,
     );
     let snapshot = await (await get("/api/model-config")).json();
+    assert.equal(snapshot.openBrowserOnStart, true);
+    const startup = "/api/console/startup";
+    assert.equal((await fetch(url + startup, { method: "POST", body: "{}" })).status, 401);
+    assert.equal((await post(startup, { openBrowserOnStart: "false" })).status, 400);
+    assert.equal((await fetch(url + startup, {
+      method: "POST", headers: { Cookie: cookie, Origin: "http://foreign.example" },
+      body: JSON.stringify({ openBrowserOnStart: false }),
+    })).status, 403);
+    for (const enabled of [false, true]) {
+      assert.equal((await (await post(startup, { openBrowserOnStart: enabled })).json()).openBrowserOnStart, enabled);
+      assert.equal((await (await get("/api/model-config")).json()).openBrowserOnStart, enabled);
+    }
+    const savedStartup = await post(startup, { openBrowserOnStart: false });
+    assert.equal(savedStartup.status, 200);
+    snapshot = await savedStartup.json();
+    assert.equal(snapshot.openBrowserOnStart, false);
+    assert.deepEqual(JSON.parse(await readFile(join(root, "config/config.json"), "utf8")), {
+      ...config, web: { ...config.web, open_browser_on_start: false },
+    });
     assert.ok(!JSON.stringify(snapshot).includes("private-fixture-secret"));
     const draft = () => ({
       revision: snapshot.revision,
@@ -296,12 +324,16 @@ test("console config API persists model selection, protects secrets and changes 
       400,
       "draft list cannot forward a saved key to a changed address",
     );
+    let started = "", assistantId = "";
+    const reasoningFrames: any[] = [];
+    checkLiveStream = true;
     const reply = await new Promise<string>((resolve, reject) => {
       const ws = new WebSocket(url.replace("http", "ws") + "/ws/chat", {
         headers: { Cookie: cookie },
       });
       let text = "";
       const timer = setTimeout(() => {
+        allowAnswer();
         ws.close();
         reject(Error("chat timeout"));
       }, 5000);
@@ -310,8 +342,14 @@ test("console config API persists model selection, protects secrets and changes 
       );
       ws.on("message", (raw) => {
         const item = JSON.parse(raw.toString());
-        if (item.type === "chunk") text += item.text;
+        if (item.type === "started") started = item.turn;
+        else if (item.type === "reasoning") {
+          reasoningFrames.push(item);
+          allowAnswer();
+        }
+        else if (item.type === "chunk") text += item.text;
         else if (item.type === "done" || item.type === "error") {
+          assistantId = item.messageId;
           clearTimeout(timer);
           ws.close();
           if (item.type === "error") reject(Error(item.error));
@@ -321,6 +359,9 @@ test("console config API persists model selection, protects secrets and changes 
       ws.on("error", reject);
     });
     assert.match(reply, /chat-b/);
+    assert.doesNotMatch(reply, /synthetic-display-only/);
+    assert.ok(started && assistantId);
+    assert.deepEqual(reasoningFrames, [{ type: "reasoning", turn: started, round: 1, text: "synthetic-display-only" }]);
     assert.ok(
       systemPrompts
         .at(-1)
@@ -334,6 +375,8 @@ test("console config API persists model selection, protects secrets and changes 
     assert.equal((await (await get("/api/session?id=console-test")).json()).length, 2);
     const paged = await (await get("/api/session?id=console-test&limit=1")).json();
     assert.equal(paged.items.length, 1);
+    assert.equal(paged.items[0].id, assistantId);
+    assert.doesNotMatch(JSON.stringify(paged.items), /synthetic-display-only/);
     assert.equal(paged.hasMore, true);
     const pluginReply = await app.llm.chat({
       model: "second",
@@ -412,9 +455,18 @@ test("console config API persists model selection, protects secrets and changes 
       "prompt edits affect the next request without a restart",
     );
     assert.equal((await post("/api/persona/config", activation)).status, 409);
+    const channelSetting = "/api/config/channel-reasoning";
+    const beforeReasoning = await (await get("/api/model-config")).json();
+    assert.equal(beforeReasoning.channelReasoningVisible, false);
+    const changed = await post(channelSetting, { enabled: true, revision: beforeReasoning.revision });
+    assert.equal(changed.status, 200);
+    assert.equal((await changed.json()).channelReasoningVisible, true);
+    assert.equal((await post(channelSetting, { enabled: false, revision: beforeReasoning.revision })).status, 409);
     await app.close();
     app = await boot(root);
+    assert.equal(app.config.channel_reasoning_visible, true);
     assert.equal(app.config.model_bindings.chat, "second");
+    assert.equal(app.config.web.open_browser_on_start, false);
     assert.equal(app.config.model_bindings.embedding, "vector");
     assert.equal(app.config.personas.whale.name, "验收人格");
     assert.equal(app.config.channels.web.persona, newPersonaId);
@@ -427,6 +479,7 @@ test("console config API persists model selection, protects secrets and changes 
       editedPersona.prompt,
     );
   } finally {
+    allowAnswer();
     await app?.close();
     await new Promise<void>((r) => provider.close(() => r()));
   }

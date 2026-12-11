@@ -151,6 +151,73 @@ test("active persona changes split live turns while preserving accepted inputs, 
   for (const receipt of receipts) assert.equal(receipt.persona_id, owners.get(receipt.external_message_id));
 });
 
+test("channel reasoning requires both display settings at delivery and is never stored or retried", async t => {
+  const f = await fixture(t);
+  const marker = "SYNTHETIC_FINAL_REASONING";
+  const delivered: { text: string; reasoning?: string }[] = [];
+  const handle = f.channels.register({
+    id: "mock", account: "display", persona: "a", receiveReplyReasoning: true,
+    async send(outgoing) {
+      delivered.push(outgoing);
+      if (outgoing.replyTo === "failed" && outgoing.reasoning) throw Error(outgoing.reasoning);
+    },
+  });
+  f.respond(() => ({ ...answer(), reasoning_content: marker }));
+  assert.equal((await handle.receive(message("off"))).status, "sent");
+  assert.equal(Object.hasOwn(delivered[0], "reasoning"), false);
+  f.config.channel_reasoning_visible = true;
+  assert.equal((await f.handle.receive(message("legacy-adapter"))).status, "sent");
+  assert.equal(Object.hasOwn(f.deliveries[0], "reasoning"), false);
+
+  const failed = await handle.receive(message("failed"));
+  assert.equal(failed.status, "delivery_failed");
+  assert.equal(failed.text, "最终答案");
+  assert.equal(delivered[1].reasoning, marker);
+  assert.equal(JSON.stringify(failed).includes(marker), false);
+  assert.equal((await handle.receive(message("failed"))).duplicate, true);
+  const retried = await handle.retry("friend", "failed");
+  assert.equal(retried.status, "sent");
+  assert.equal(retried.deliveryId, failed.deliveryId);
+  assert.deepEqual(delivered.map(row => row.text), ["最终答案", "最终答案", "最终答案"]);
+  assert.equal(Object.hasOwn(delivered[2], "reasoning"), false);
+  const requestCount = f.requests.length;
+  assert.equal((await handle.send({ peer: "friend", messageId: "direct", text: "直发" })).status, "sent");
+  assert.equal(Object.hasOwn(delivered[3], "reasoning"), false);
+  assert.equal(f.requests.length, requestCount);
+
+  const entered = deferred(), gate = f.gate();
+  f.respond(async () => { entered.resolve(); await gate.promise; return { ...answer(), reasoning_content: marker }; });
+  const pending = handle.receive(message("turn-off-during-generation"));
+  await entered.promise;
+  f.config.channel_reasoning_visible = false;
+  gate.resolve();
+  assert.equal((await pending).status, "sent");
+  assert.equal(Object.hasOwn(delivered[4], "reasoning"), false);
+  assert.equal((await diskText(join(f.root, "memory"))).includes(marker), false);
+});
+
+test("an enabled adapter omits reasoning from intermediate tool calls and private image inputs", async t => {
+  const f = await fixture(t);
+  f.config.channel_reasoning_visible = true;
+  const deliveries: { text: string; reasoning?: string }[] = [];
+  const channel = f.channels.register({
+    id: "mock", account: "final-only", persona: "a", receiveReplyReasoning: true,
+    async send(outgoing) { deliveries.push(outgoing); },
+  });
+  f.respond(() => f.requests.length === 1
+    ? { text: "", reasoning_content: "SYNTHETIC_TOOL_REASONING", toolCalls: [{ id: "action", name: "first_action", arguments: "{}" }] }
+    : answer());
+  assert.equal((await channel.receive(message("tool"))).status, "sent");
+  assert.equal(f.calls.length, 1);
+  assert.equal(Object.hasOwn(deliveries[0], "reasoning"), false);
+
+  f.respond(() => ({ ...answer(), reasoning_content: "SYNTHETIC_IMAGE_REASONING" }));
+  const image = { type: "image" as const, mimeType: "image/png" as const, data: Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, 1]) };
+  assert.equal((await channel.receive({ ...message("image"), images: [image] })).status, "sent");
+  assert.equal(Object.hasOwn(deliveries[1], "reasoning"), false);
+  assert.doesNotMatch(await diskText(join(f.root, "memory")), /SYNTHETIC_(?:TOOL|IMAGE)_REASONING/);
+});
+
 test("openTurn returns during generation; pending additions replace the candidate and retain individual source-bound history", { timeout: 10000 }, async t => {
   const f = await fixture(t), entered = deferred(), gate = f.gate();
   f.respond(async () => {
@@ -429,7 +496,7 @@ async function isolatedFixture(t: TestContext) {
   await writeFile(join(plugin, "plugin.yaml"), "id: turn-rpc\nname: Turn RPC fixture\ndescription: Isolated channel turn contract\nversion: 1.0.0\napiVersion: \"1\"\n");
   await writeFile(join(plugin, "index.ts"), `export function apply(ctx) {
     const turns = new Map(), deliveries = [];
-    const channel = ctx.channels.register({ id: 'rpc-channel', account: 'fixture', persona: 'a', permission: 'full',
+    const channel = ctx.channels.register({ id: 'rpc-channel', account: 'fixture', persona: 'a', permission: 'full', receiveReplyReasoning: true,
       async send(message) { deliveries.push(message); } });
     ctx.tools.registerTransient({ name: 'rpc_temporary_read', description: 'Temporary fixture material', schema: {}, danger: 'safe',
       run: async () => ({ content: ${JSON.stringify(privateToolText)}, receipt: { action: 'read', count: 1 } }) });
@@ -468,7 +535,14 @@ async function isolatedFixture(t: TestContext) {
 
 test("an isolated installed plugin uses open, append, close and result through the real RPC lifecycle", { timeout: 15000 }, async t => {
   const f = await isolatedFixture(t), entered = deferred(), gate = f.gate();
-  f.respond(async () => { if (f.requests.length === 1) { entered.resolve(); await gate.promise; return answer("RPC旧候选"); } return answer("RPC最终回复"); });
+  f.app.config.channel_reasoning_visible = true;
+  f.respond(async () => {
+    if (f.requests.length === 1) {
+      entered.resolve(); await gate.promise;
+      return { ...answer("RPC旧候选"), reasoning_content: "RPC_OLD_REASONING" };
+    }
+    return { ...answer("RPC最终回复"), reasoning_content: "RPC_FINAL_REASONING" };
+  });
   const turn = await f.api.open("one", message("rpc-first", "RPC原始输入")); await entered.promise;
   assert.equal(typeof turn.id, "string"); assert.equal(typeof turn.sessionId, "string");
   assert.equal((await f.api.append("one", message("rpc-second", "RPC追加输入"))).status, "accepted");
@@ -479,7 +553,11 @@ test("an isolated installed plugin uses open, append, close and result through t
   assert.equal(result.status, "sent"); assert.equal(result.text, "RPC最终回复");
   assert.equal((await f.api.result("one")).deliveryId, result.deliveryId);
   assert.equal(f.requests.length, 2); assert.match(JSON.stringify(f.requests[1]), /RPC追加输入/);
-  assert.equal((await f.api.deliveries()).length, 1);
+  const delivered = await f.api.deliveries();
+  assert.equal(delivered.length, 1);
+  assert.equal(delivered[0].reasoning, "RPC_FINAL_REASONING");
+  assert.equal(Object.hasOwn(result, "reasoning"), false);
+  assert.doesNotMatch(await diskText(join(f.root, "memory")), /RPC_(?:OLD|FINAL)_REASONING/);
   const rows = (await f.app.memory.readSession(turn.sessionId)).filter((row: any) => row.type === "message");
   assert.deepEqual(rows.map((row: any) => row.text), ["RPC原始输入", "RPC追加输入", "RPC最终回复"]);
   assert.ok(rows.every((row: any) => row.origin.plugin === "turn-rpc"));
@@ -544,10 +622,11 @@ test("a caller signal crosses the isolated plugin RPC boundary and cancels its o
 
 test("an unfinished member receipt holds finalization; input after a transient tool remains ordinary history without retaining tool material", { timeout: 15000 }, async t => {
   const f = await isolatedFixture(t), modelEntered = deferred(), modelGate = f.gate(), writeEntered = deferred(), writeGate = f.gate();
+  f.app.config.channel_reasoning_visible = true;
   f.respond(async () => {
     if (f.requests.length === 1) return { text: "", toolCalls: [{ id: "private-read", name: "rpc_temporary_read", arguments: "{}" }] };
     if (f.requests.length === 2) { modelEntered.resolve(); await modelGate.promise; return answer("写入完成前的旧候选"); }
-    return answer("已按补充完成");
+    return { ...answer("已按补充完成"), reasoning_content: "SYNTHETIC_AFTER_PRIVATE_READ" };
   });
   const turn = await f.api.open("persist", message("persist-leader", "请读取临时资料")); await modelEntered.promise;
   assert.match(JSON.stringify(f.requests[1]), new RegExp(privateToolText), "temporary material must actually reach the model for this privacy test");
@@ -573,6 +652,7 @@ test("an unfinished member receipt holds finalization; input after a transient t
   assert.ok(humans.every((row: any) => !row.transient && row.origin.plugin === "turn-rpc"));
   assert.deepEqual(rows.filter((row: any) => row.type === "message" && row.role === "assistant").map((row: any) => row.text), ["已按补充完成"]);
   assert.equal((await f.api.deliveries()).length, 1);
+  assert.equal(Object.hasOwn((await f.api.deliveries())[0], "reasoning"), false);
   const next = await f.api.open("next", message("next-private-check", "继续按刚才的要求")); await f.api.result("next");
   assert.equal(next.sessionId, turn.sessionId);
   assert.equal(JSON.stringify(f.requests.at(-1)).includes(privateToolText), false);

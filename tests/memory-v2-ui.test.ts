@@ -60,6 +60,75 @@ test("cognition maintenance exposes provenance and rollback without reviving sup
   assert.match(html, /含不确定判断/);
 });
 
+test("saved backgrounds show original authorship, source and ordered parts without knowledge-edit actions", () => {
+  const app = fixture("knowledge");
+  const keyword = "找到末尾";
+  const original = "开头\n" + "长文".repeat(550) + keyword + " <正文>";
+  const common = { kind: "plugin_context", owner: "example-addon", origin: { plugin: "example-addon",
+    platform: "桌游", action: "感想<&>" }, ts: "2026-12-01T08:00:00Z", persona_name: "此前的人格" };
+  app.state.knowledgeQuery = keyword;
+  app.state.memoryDetails = { memberships: ["shared"], spaces: [{ id: "shared", joined: true }], items: [
+    { ...common, id: "part-a", author: "persona", persona_name: "阿鲸<原名>", part_index: 1, part_count: 3,
+      text: original, occurred_at: "2026-11-30T09:00:00Z" },
+    { ...common, id: "part-b", author: "plugin", status: "archived", part_index: 0, part_count: 1, text: "单段原文" },
+    { id: "event", kind: "episode", status: "active", text: "普通经历" },
+  ] };
+  const [persona, plugin, episode] = [...renderMemory(app).matchAll(/<article\b[^>]*>[\s\S]*?<\/article>/g)].map(m => m[0]);
+  assert.match(persona, /会话背景/);
+  assert.match(persona, /作者：人格「阿鲸&lt;原名&gt;」/);
+  assert.match(persona, /来源：example-addon \/ 桌游 \/ 感想&lt;&amp;&gt;/);
+  assert.match(persona, /第 2 \/ 3 片/);
+  assert.match(persona, /保存于/);
+  assert.match(persona, /发生于/);
+  assert.match(persona, /<summary>[\s\S]*找到末尾 &lt;正文&gt;[\s\S]*?<\/summary>/);
+  assert.ok(persona.includes(original.replace("<正文>", "&lt;正文&gt;")));
+  assert.match(plugin, /作者：插件「example-addon」/);
+  assert.match(plugin, /单段原文/);
+  assert.match(plugin, /已归档/);
+  assert.doesNotMatch(plugin, /此前的人格|第 1 \/ 1 片|<details/);
+  assert.doesNotMatch(persona + plugin, /data-knowledge-(action|share)|鲜活度|召回依据/);
+  assert.match(episode, /data-knowledge-action="pin"/);
+  assert.match(episode, /data-knowledge-share="event"/);
+});
+
+test("the timeline folds sent receipt fingerprints and keeps ordinary messages separate", () => {
+  const app = fixture("knowledge");
+  const fingerprint = "ab".repeat(32);
+  const marker = `[示例 临时私聊；正文不留存；指纹 ${fingerprint}]`;
+  const sent = { kind: "episode", source: "assistant", delivery_status: "sent",
+    origin: { plugin: "example", channel: "example", platform: "示例 私聊", action: "发送消息" } };
+  const incoming = { kind: "episode", source: "user",
+    origin: { plugin: "example", channel: "example", platform: "示例 私聊", action: "接收消息" } };
+  const quoted = `这段文字是示例：\n${marker}`;
+  app.state.memoryDetails = { items: [
+    { ...sent, id: "sent_" + "1".repeat(64), delivery_id: "delivery_a", text: marker, delivery_display: {} },
+    { ...sent, id: "sent_" + "2".repeat(64), delivery_id: "delivery_b", text: "我去查一下。" },
+    { ...sent, id: "sent_" + "3".repeat(64), delivery_id: "delivery_c", text: quoted },
+    { ...incoming, id: "user-a", text: marker },
+    { ...incoming, id: "user-b", text: "这是我的第二条消息。" },
+    { ...sent, id: "sent_" + "4".repeat(64), delivery_id: "delivery_d", text: marker,
+      delivery_display: { action: "接话", sentParts: 2 } },
+  ] };
+  const cards = [...renderMemory(app).matchAll(/<article\b[^>]*>[\s\S]*?<\/article>/g)].map(m => m[0]);
+  assert.equal(cards.length, 6);
+  const visible = (card: string) => card.replace(/<details\b[^>]*>[\s\S]*?<\/details>/g, "");
+  assert.match(visible(cards[0]), /示例/);
+  assert.match(visible(cards[0]), /已.{0,20}(发送|发出)|发送成功/);
+  assert.ok(!visible(cards[0]).includes(fingerprint));
+  assert.doesNotMatch(cards[0], /<details\b[^>]*\bopen\b/);
+  assert.ok(cards[0].includes(fingerprint));
+  assert.match(visible(cards[1]), /我去查一下。/);
+  assert.doesNotMatch(visible(cards[1]), /接话|2\s*段/);
+  assert.ok(visible(cards[2]).includes(quoted));
+  assert.ok(visible(cards[3]).includes(marker));
+  assert.match(visible(cards[4]), /这是我的第二条消息。/);
+  assert.match(visible(cards[5]), /接话/);
+  assert.match(visible(cards[5]), /2\s*段/);
+  assert.ok(!visible(cards[5]).includes(fingerprint));
+  assert.ok(cards[5].includes(fingerprint));
+  assert.doesNotMatch(cards[5], /<details\b[^>]*\bopen\b/);
+});
+
 test("local fact editor counts Unicode code points and refuses the total beyond 100", async (t) => {
   const app = fixture("local-facts", "鲸".repeat(99) + "🐋");
   let html = renderMemory(app);

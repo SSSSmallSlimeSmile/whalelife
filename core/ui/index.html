@@ -18,13 +18,13 @@ Copyright (c) 2026 iinukami and contributors.
         <div class="brand-mark" data-whale></div>
         <h1>欢迎回到 WhaleLife</h1>
         <p>连接鲸鲸，管理你的模型与能力。</p>
-        <label for="password">控制台访问密码</label
-        ><input
+        <label for="password">控制台访问密码</label>
+        <div class="secret-input"><input
           id="password"
           type="password"
           autocomplete="current-password"
-          placeholder="本机未设置密码时可直接进入"
-        />
+          placeholder="未设置密码时可直接进入"
+        /><button type="button" class="icon-btn" id="login-password-eye" aria-label="显示访问密码" aria-pressed="false"><span data-icon="eye"></span></button></div>
         <p id="login-error" class="field-error" role="alert"></p>
         <button class="btn primary full" type="submit">
           进入控制台 <span data-icon="arrow"></span>
