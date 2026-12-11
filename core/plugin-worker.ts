@@ -9,6 +9,8 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { PluginRPC } from "./plugin-rpc.ts";
 import { createPluginHttpServer } from "./plugin-http-bridge.ts";
+import { inspectDeliveryBatch } from "./channel-inspection.ts";
+import type { DeliveryReference } from "./plugin-api.ts";
 
 const { port, wake } = workerData;
 const send = (packet: any) => port.postMessage(packet);
@@ -35,13 +37,18 @@ peer.bind("entry", {
       const chat = (options: any) => service.chat(imageCallback.getStore()
         ? { ...options, privateChannelImages: true } : options);
       const register = (adapter: any) => {
-        if (typeof adapter?.describeImages !== "function") return service.register(adapter);
-        const describe = adapter.describeImages.bind(adapter);
+        const describeImages = typeof adapter?.describeImages === "function" && adapter.describeImages.bind(adapter);
+        const describeDeliveries = typeof adapter?.describeDeliveries === "function" && adapter.describeDeliveries.bind(adapter);
+        if (!describeImages && !describeDeliveries) return service.register(adapter);
         return service.register({
           ...adapter, id: adapter.id, name: adapter.name, account: adapter.account,
           persona: adapter.persona, personaMode: adapter.personaMode, permission: adapter.permission,
+          receiveReplyReasoning: adapter.receiveReplyReasoning,
           send: adapter.send.bind(adapter),
-          describeImages: (...args: any[]) => imageCallback.run(true, () => describe(...args)),
+          ...(describeImages && { describeImages: (...args: any[]) => imageCallback.run(true, () => describeImages(...args)) }),
+          // Settle the RPC on cancellation even when an optional lookup ignores its signal.
+          ...(describeDeliveries && { describeDeliveries: (entries: DeliveryReference[], options: { signal: AbortSignal }) =>
+            inspectDeliveryBatch(describeDeliveries, entries, options.signal) }),
         });
       };
       const facade = new Proxy(service, { get(target, key) {

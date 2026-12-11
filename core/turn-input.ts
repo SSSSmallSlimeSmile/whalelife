@@ -20,6 +20,7 @@ export class TurnInput {
   private closed = false;
   private readonly historyFailure = new AbortController();
   readonly signal: AbortSignal;
+  readonly assistantMessageId?: string;
   private persister?: (message: TurnMessage) => Promise<void>;
   // 哪些补充在接收时就已经落盘了，消费方别再写一遍
   private persistedIds = new Set<string>();
@@ -49,8 +50,9 @@ export class TurnInput {
     this.resetHandler?.();
   }
 
-  constructor(initial: TurnMessage, signal: AbortSignal) {
+  constructor(initial: TurnMessage, signal: AbortSignal, assistantMessageId?: string) {
     this.validate(initial);
+    this.assistantMessageId = assistantMessageId;
     this.signal = AbortSignal.any([signal, this.historyFailure.signal]);
     // The initial pictures are already owned by the channel route; keep only their identity here.
     const { images, ...fields } = initial;

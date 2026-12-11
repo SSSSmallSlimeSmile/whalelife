@@ -12,6 +12,7 @@ import { attribution, collectOrigins, originOf, pluginOrigin, speakerOf, validat
 import type { DocumentWrite, SessionDocument } from "./plugin-api.ts";
 import { TRANSIENT_REPLY } from "./tool-retention.ts";
 import { conversationRows } from "./channel-history.ts";
+import type { ChannelDeliveryRef, DeliveryDisplay } from "./channels.ts";
 import { projectToolProtocolText, projectWrappedToolProtocolText } from "./tool-protocol-text.ts";
 import { diaryRowInScope, validateDiaryEntry, validateDiaryScope, validateDiaryState, validDiarySources,
   type DiaryEntry, type DiaryFailure } from "./memory-diary-state.ts";
@@ -19,6 +20,15 @@ import { diaryRowInScope, validateDiaryEntry, validateDiaryScope, validateDiaryS
 export const charCount = (text: string) => Array.from(text).length;
 export const MAX_DAILY_MEMORY_TOKENS = 10000000;
 export type MemoryReservation = Readonly<{ id: string; day: string; reserved: number }>;
+type SearchOptions = {
+  manual?: boolean;
+  budget?: number;
+  exclude?: string[];
+  revision?: string;
+  archived?: boolean;
+  persistTrace?: boolean;
+};
+type MemoryInspection = { session: string; routes?: Map<string, ChannelDeliveryRef> };
 export function estimateTokens(text: string) {
   const ascii = (text.match(/[\x00-\x7f]/g) || []).length;
   return Math.ceil(ascii / 3 + (charCount(text) - ascii) * 1.5);
@@ -270,7 +280,12 @@ function words(text: string) {
 }
 const newestFirst = (a: any, b: any) => {
   const at = timestamp(a.ts) ?? -Infinity, bt = timestamp(b.ts) ?? -Infinity;
-  return at === bt ? (a.session.localeCompare(b.session) || a.id.localeCompare(b.id)) : at > bt ? -1 : 1;
+  if (at !== bt) return at > bt ? -1 : 1;
+  // IDs for a receipt's parts are hashes. Order a batch as a unit before comparing part numbers.
+  const groupA = a.kind === "plugin_context" ? a.group_id : a.id;
+  const groupB = b.kind === "plugin_context" ? b.group_id : b.id;
+  return a.session.localeCompare(b.session) || groupA.localeCompare(groupB) ||
+    (a.part_index ?? -1) - (b.part_index ?? -1) || a.id.localeCompare(b.id);
 };
 export class MemoryEngine {
   memory: Memory;
@@ -661,7 +676,7 @@ export class MemoryEngine {
       event_id: input.event_id + ":" + input.outcome,
     }, options);
   }
-  private async candidates(id: string) {
+  private async candidates(id: string, inspection?: MemoryInspection) {
     const s = await this.state(id),
       rows = effectiveRows(id, await this.memory.readSession(id), s);
     // Keep legacy experience records on disk, but do not recall the shortened
@@ -684,9 +699,29 @@ export class MemoryEngine {
       s.records.filter((x) => x.kind === "event-state").map((x) => [x.id, x]),
     );
     for (const row of rows) {
+      // Background already enters the owning session's history. Only its management view
+      // gets this projection; there is no second stored, shareable or recallable experience.
+      if (inspection?.session === id && row.type === "plugin_context" && row.role === "background" &&
+          row.session === id && typeof row.text === "string" && typeof row.id === "string" && typeof row.group_id === "string") {
+        const { type, role, id: rid, text, owner, author, persona_id, persona_name, persona_revision,
+          group_id, part_index, part_count, origin, ts, occurred_at } = row;
+        items.push({ id: rid, kind: type, type, role, text, source: owner, owner, author,
+          persona_id, persona_name, persona_revision, group_id, part_index, part_count, origin, ts, occurred_at,
+          status: muted.get(rid)?.status ?? "active", pinned: false });
+        continue;
+      }
       if (row.type !== "message" || !row.text) continue;
       const rid = row.id || hash(JSON.stringify(row)).slice(0, 32);
       const speaker = speakerOf(row);
+      // Older channels submitted a standalone fingerprint notice as the retained text.
+      // Recognize it only in a confirmed outgoing message, for the management view.
+      const receipt = inspection && row.role === "assistant" && row.delivery_status === "sent" &&
+        row.delivery_id && /^\[[^\[\]；\r\n]{1,80}；正文不留存；指纹 [0-9a-f]{64}\]$/u.test(row.text);
+      if (receipt && inspection.routes && inspection.session === id && row.session === id && row.origin?.plugin &&
+          row.account && row.channel && row.peer && row.external_message_id) {
+        inspection.routes.set(rid, { plugin: row.origin.plugin, channel: row.channel, account: row.account,
+          sessionId: id, peer: row.peer, messageId: row.external_message_id, deliveryId: row.delivery_id });
+      }
       items.push({
         id: rid,
         kind: "episode",
@@ -701,6 +736,7 @@ export class MemoryEngine {
         evidence: [rid],
         persona_revision: row.persona_revision,
         ...(row.delivery_id ? { delivery_id: row.delivery_id } : {}),
+        ...(receipt ? { delivery_display: {} } : {}),
         session: id,
       });
     }
@@ -708,9 +744,10 @@ export class MemoryEngine {
       .filter((x) => x.kind !== "event-state" && !x.context_excluded)
       .map((x) => ({ ...x, session: id }));
   }
-  private async visible(id: string) {
+  private async visible(id: string, inspectBackground = false, routes?: Map<string, ChannelDeliveryRef>) {
+    const inspection = inspectBackground ? { session: id, routes } : undefined;
     const s = await this.state(id),
-      items = await this.candidates(id),
+      items = await this.candidates(id, inspection),
       data = await this.spaceData();
     const seen = new Set(items.map((x) => x.session + ":" + x.id));
     const sources = new Map<string, any[]>();
@@ -722,7 +759,7 @@ export class MemoryEngine {
         const key = ref.session + ":" + ref.record;
         if (seen.has(key)) continue;
         if (!sources.has(ref.session))
-          sources.set(ref.session, await this.candidates(ref.session));
+          sources.set(ref.session, await this.candidates(ref.session, inspection));
         const item = sources.get(ref.session)!.find((x) => x.id === ref.record);
         if (item) {
           // An existing shared record reference grants access to the experience, not its private contact details.
@@ -744,7 +781,8 @@ export class MemoryEngine {
     const terms = words(query);
     const indexed = candidates.map((item) => ({
       item,
-      terms: words(item.text + " " + JSON.stringify(attribution(item))),
+      terms: words(item.text + " " + JSON.stringify(attribution(item)) +
+        (item.kind === "plugin_context" ? " " + [item.owner, item.persona_name, item.persona_id, item.author].join(" ") : "")),
     }));
     const frequency = new Map<string, number>();
     for (const entry of indexed)
@@ -763,21 +801,13 @@ export class MemoryEngine {
     }).filter(entry => terms.length && entry.score > 0);
     return { terms, scored };
   }
-  async search(
-    id: string,
-    query: string,
-    opts: {
-      manual?: boolean;
-      budget?: number;
-      exclude?: string[];
-      revision?: string;
-      archived?: boolean;
-      persistTrace?: boolean;
-    } = {},
-  ) {
+  async search(id: string, query: string, opts: SearchOptions = {}) {
+    return this.searchRecords(id, query, opts, false);
+  }
+  private async searchRecords(id: string, query: string, opts: SearchOptions, inspectBackground: boolean) {
     if (typeof query !== "string" || query.length > 16000)
       throw Error("检索文字无效");
-    const s = await this.state(id), all = await this.visible(id);
+    const s = await this.state(id), all = await this.visible(id, inspectBackground);
     if (!opts.manual && !s.settings.enabled)
       return {
         items: [],
@@ -796,6 +826,7 @@ export class MemoryEngine {
         (x.status === "active" || (opts.manual && opts.archived)) &&
         (x.kind === "episode" ||
           x.kind === "cognition" ||
+          (inspectBackground && x.kind === "plugin_context") ||
           this.types.has(x.kind) ||
           (opts.manual && opts.archived)) &&
         (!opts.revision ||
@@ -852,7 +883,8 @@ export class MemoryEngine {
       });
     return { items: selected, trace };
   }
-  async inspect(id: string, query = "", archived = false, page?: { offset?: number; limit?: number }) {
+  async inspect(id: string, query = "", archived = false, page?: { offset?: number; limit?: number },
+    describeDeliveries?: (refs: ChannelDeliveryRef[]) => Promise<Map<string, DeliveryDisplay>>) {
     let pagination: { total: number; offset: number; limit: number } | undefined;
     if (page !== undefined) {
       if (!page || typeof page !== "object" || Array.isArray(page)) throw Error("检索分页参数无效");
@@ -866,7 +898,8 @@ export class MemoryEngine {
     const s = await this.state(id);
     let items: any[];
     if (pagination) {
-      const candidates = (await this.visible(id)).filter(item => archived || item.status === "active");
+      const routes = describeDeliveries ? new Map<string, ChannelDeliveryRef>() : undefined;
+      const candidates = (await this.visible(id, true, routes)).filter(item => archived || item.status === "active");
       const ranked = query ? this.ranked(query, candidates, s.settings.half_life_days, true).scored
         .sort((a, b) => b.score - a.score || newestFirst(a.item, b.item)) : undefined;
       const ordered = ranked ?? candidates.sort(newestFirst);
@@ -876,15 +909,25 @@ export class MemoryEngine {
       const selected = ordered.slice(pagination.offset, pagination.offset + pagination.limit);
       items = ranked ? selected.map(({ item, ...ranking }) => ({ ...item, ...ranking }))
         : selected.map(item => ({ ...item, freshness: this.freshness(item, s.settings.half_life_days) }));
+      if (routes?.size && describeDeliveries) {
+        const refs = items.flatMap(item => item.session === id ? routes.get(item.id) ?? [] : []);
+        if (refs.length) {
+          const details = await describeDeliveries(refs);
+          for (const item of items) {
+            const display = details.get(item.delivery_id);
+            if (display && item.session === id && routes.has(item.id)) item.delivery_display = display;
+          }
+        }
+      }
     } else {
       items = query
-        ? (await this.search(id, query, { manual: true, budget: 4000, archived })).items
-        : (await this.visible(id)).filter(item => archived || item.status === "active")
+        ? (await this.searchRecords(id, query, { manual: true, budget: 4000, archived }, true)).items
+        : (await this.visible(id, true)).filter(item => archived || item.status === "active")
             .sort(newestFirst).slice(0, 100)
             .map(item => ({ ...item, freshness: this.freshness(item, s.settings.half_life_days) }));
     }
     return {
-      items: items.map((x) => ({ ...x, text: cut(x.text, 1500) })),
+      items: items.map(x => pagination && x.kind === "plugin_context" ? x : { ...x, text: cut(x.text, 1500) }),
       ...pagination,
       trace: s.trace,
       usage: s.usage,

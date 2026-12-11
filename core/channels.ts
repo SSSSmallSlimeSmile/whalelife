@@ -11,10 +11,14 @@ import { validateOrigin, type Origin } from "./provenance.ts";
 import type { ToolTurn } from "./tool-retention.ts";
 import { TurnInput } from "./turn-input.ts";
 import { outgoingMessage } from "./channel-history.ts";
-import type { ChannelAdapter as PublicChannelAdapter, ChannelImage, ChannelTurn, IncomingMessageData, SenderProfile, TurnAppendResult } from "./plugin-api.ts";
+import type { ChannelAdapter as PublicChannelAdapter, ChannelImage, ChannelTurn, DeliveryDisplay, DeliveryReference, IncomingMessageData, OutgoingMessage, SenderProfile, TurnAppendResult } from "./plugin-api.ts";
 import { channelImageFingerprint, containsAttachedImageBytes, snapshotChannelImages, withPrivateChannelImages } from "./channel-images.ts";
 import { normalizeSenderProfile } from "./sender-profile.ts";
 import { channelFailureReason } from "./channel-errors.ts";
+import { inspectDeliveryBatch } from "./channel-inspection.ts";
+
+export type { DeliveryDisplay } from "./plugin-api.ts";
+export type ChannelDeliveryRef = DeliveryReference & { plugin: string; channel: string; account: string };
 
 export type ChannelRoute = {
   channel: string;
@@ -25,6 +29,8 @@ export type ChannelRoute = {
   messageId?: string;
   images?: ChannelImage[];
   describeImages?: (messageId: string, images: ChannelImage[], signal: AbortSignal) => Promise<string>;
+  onReasoning?: (text: string, round: number, replace?: boolean) => void;
+  includeFinalReasoning?: true;
   persona: string;
   permission: Permission;
   signal?: AbortSignal;
@@ -34,24 +40,17 @@ export type ChannelRoute = {
   timezone?: string;
 };
 export type IncomingMessage = IncomingMessageData;
-export type OutgoingMessage = {
-  channel: string;
-  account: string;
-  peer: string;
-  sessionId: string;
-  text: string;
-  deliveryId: string;
-  replyTo?: string;
-  transient?: true;
-};
+export type { OutgoingMessage } from "./plugin-api.ts";
 export type ChannelAdapter = {
   id: string;
   name?: string;
   account: string;
   persona?: string;
   personaMode?: "active";
+  receiveReplyReasoning?: boolean;
   permission?: Permission;
   describeImages?: PublicChannelAdapter["describeImages"];
+  describeDeliveries?: PublicChannelAdapter["describeDeliveries"];
   send(message: OutgoingMessage, options: { signal: AbortSignal }): Promise<void>;
 };
 export type ChannelResult = {
@@ -173,6 +172,57 @@ export class Channels {
   private registrationKey(id: string, account: string) {
     return JSON.stringify([id, account]);
   }
+  /** Enrich one page with facts from the adapter that owns each archived delivery. */
+  async describeDeliveries(refs: ChannelDeliveryRef[], signal?: AbortSignal): Promise<Map<string, DeliveryDisplay>> {
+    const displays = new Map<string, DeliveryDisplay>();
+    if (this.closing || signal?.aborted || !refs.length) return displays;
+    const page = refs.slice(0, 100);
+    const ids = new Set<string>(), duplicates = new Set<string>();
+    for (const ref of page) {
+      if (ids.has(ref.deliveryId)) duplicates.add(ref.deliveryId);
+      ids.add(ref.deliveryId);
+    }
+    const groups = new Map<Registration, DeliveryReference[]>();
+    for (const { plugin, channel, account, sessionId, peer, messageId, deliveryId } of page) {
+      const reg = this.registrations.get(this.registrationKey(channel, account));
+      if (typeof reg?.adapter.describeDeliveries !== "function" || reg.owner !== plugin || duplicates.has(deliveryId) ||
+          ![sessionId, peer, messageId, deliveryId].every(value => typeof value === "string" && value.length && value.length <= 200)) continue;
+      const entries = groups.get(reg) ?? [];
+      entries.push({ sessionId, peer, messageId, deliveryId });
+      groups.set(reg, entries);
+    }
+    if (!groups.size) return displays;
+    const deadline = new AbortController();
+    const timer = setTimeout(() => deadline.abort(), 1000);
+    try {
+      await Promise.all(Array.from(groups, async ([reg, entries]) => {
+        const active = AbortSignal.any([deadline.signal, reg.controller.signal, ...(signal ? [signal] : [])]);
+        if (active.aborted) return;
+        const allowed = new Set(entries.map(entry => entry.deliveryId));
+        try {
+          const rows = await inspectDeliveryBatch(reg.adapter.describeDeliveries!.bind(reg.adapter), entries, active);
+          if (active.aborted || !Array.isArray(rows) || rows.length > 100) return;
+          const seen = new Set<string>();
+          for (const row of rows) {
+            if (!row || !allowed.has(row.deliveryId)) continue;
+            if (seen.has(row.deliveryId)) { displays.delete(row.deliveryId); continue; }
+            seen.add(row.deliveryId);
+            const display: DeliveryDisplay = {};
+            if (row.action !== undefined) {
+              try { display.action = validateOrigin({ action: row.action }, ["action"]).action?.trim(); }
+              catch { continue; }
+            }
+            if (row.sentParts !== undefined) {
+              if (!Number.isSafeInteger(row.sentParts) || row.sentParts < 1) continue;
+              display.sentParts = row.sentParts;
+            }
+            if (display.action || display.sentParts) displays.set(row.deliveryId, display);
+          }
+        } catch { /* The saved delivery remains readable without a live adapter. */ }
+      }));
+    } finally { clearTimeout(timer); }
+    return displays;
+  }
   private alive(reg: Registration, signal?: AbortSignal) {
     if (this.closing) throw Error("渠道服务已关闭");
     if (reg.controller.signal.aborted || this.registrations.get(this.registrationKey(reg.adapter.id, reg.adapter.account)) !== reg)
@@ -197,6 +247,7 @@ export class Channels {
       channel: reg.adapter.id, account: reg.adapter.account, peer,
       sender: message?.sender, messageId: message?.messageId,
       ...(message?.senderProfile && { senderProfile: message.senderProfile }),
+      ...(message && reg.adapter.receiveReplyReasoning === true && this.config.channel_reasoning_visible === true && { includeFinalReasoning: true }),
       ...(message?.images?.length && { images: message.images }),
       ...(message && describe && { describeImages: async (messageId: string, images: ChannelImage[], signal: AbortSignal) => {
         this.alive(reg, signal);
@@ -407,9 +458,9 @@ export class Channels {
       else operations.delete(id);
     });
   }
-  private async deliver(reg: Registration, id: string, route: ChannelRoute, receipt: Receipt, signal: AbortSignal) {
+  private async deliver(reg: Registration, id: string, route: ChannelRoute, receipt: Receipt, signal: AbortSignal, turn?: ToolTurn) {
     return this.queue(this.transportQueues, id, async () => {
-    const privateErrors = receipt.transient || receipt.private_errors;
+    let privateErrors = receipt.transient || receipt.private_errors;
     if (this.sessions.blockedSessions.has(id))
       throw Error("会话正在处理，请稍后重试发送");
     let called = false;
@@ -420,10 +471,15 @@ export class Channels {
       const claimed = await this.save(id, route, { ...receipt, status: "delivering" }, "delivery");
       if (claimed) return this.duplicate(claimed);
       this.alive(reg, signal);
+      const reasoning = route.includeFinalReasoning && this.config.channel_reasoning_visible === true && !turn?.transient
+        ? turn?.finalReasoning : undefined;
+      // The adapter could include display text in a thrown error. Do not copy it to a durable failure receipt.
+      if (reasoning) privateErrors = true;
       called = true;
       await reg.adapter.send({
         channel: route.channel, account: route.account, peer: route.peer, sessionId: id,
         text: receipt.text!, deliveryId: receipt.delivery_id,
+        ...(reasoning && { reasoning }),
         ...(receipt.transient ? { transient: true } : {}),
         ...(receipt.direction === "in" ? { replyTo: receipt.external_message_id } : {}),
       }, { signal });
@@ -516,7 +572,7 @@ export class Channels {
       // A reply addressed to the user is conversation, even if temporary tools informed it.
       receipt = { ...receipt, status: "generated", text: response, ...(turn?.transient ? { private_errors: true } : {}) };
       await this.save(id, route, receipt);
-      return this.deliver(reg, id, route, receipt, signal);
+      return this.deliver(reg, id, route, receipt, signal, turn);
       };
       return direction === "in" ? this.sessions.dispatchIncoming(id, route, run) : run();
       });
@@ -606,7 +662,7 @@ export class Channels {
             failureStage = "回复回执保存阶段";
             await this.save(id, route, receipt);
             failureStage = "最终回复投递阶段";
-            return this.deliver(reg, id, route, receipt, signal);
+            return this.deliver(reg, id, route, receipt, signal, turn);
           }, inbox).catch(async (error: unknown) => {
             // Accepted raw inputs remain in pending receipts even if execution never got its slot.
             const privateErrors = toolTurn?.transient || receipt.private_errors || receipt.transient;
@@ -675,11 +731,11 @@ export class Channels {
       onWaiting: () => onContext?.({ queued: true }) }, input);
   }
   /** Web keeps its explicit session and streaming protocol, sharing the trusted dispatch path. */
-  web(id: string, text: string, onChunk: (text: string) => void, onContext?: (value: any) => void, expectedPersona?: string, input?: TurnInput) {
+  web(id: string, text: string, onChunk: (text: string) => void, onContext?: (value: any) => void, expectedPersona?: string, input?: TurnInput, onReasoning?: ChannelRoute["onReasoning"]) {
     if (this.closing) throw Error("渠道服务已关闭");
     safeId(id);
     const signal = input ? AbortSignal.any([this.controller.signal, input.signal]) : this.controller.signal;
-    return this.watch(this.generate(id, text, { channel: "web", account: "local", peer: id, signal,
+    return this.watch(this.generate(id, text, { channel: "web", account: "local", peer: id, signal, onReasoning,
       origin: { plugin: "core", channel: "web", platform: "控制台" },
       ...this.policy({ id: "web", account: "local" }) }, onChunk, onContext, expectedPersona, input));
   }

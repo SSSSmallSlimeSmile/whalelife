@@ -217,6 +217,31 @@ function sourceLabel(source) {
     ? source
     : source?.plugin || source?.type || "未记录";
 }
+function renderExperienceText(item) {
+  const text = e(item.text);
+  if (!item.delivery_display) return `<p class="memory-knowledge-text">${text}</p>`;
+  const platform = item.origin?.platform || item.origin?.channel;
+  const { action, sentParts } = item.delivery_display;
+  const label = `已${platform ? "在 " + e(platform) + " " : ""}${e(action || "发送消息")}`;
+  const parts = sentParts > 1 ? `，分 ${e(sentParts)} 段发送` : sentParts === 1 ? "，共 1 段" : "";
+  return `<p class="memory-knowledge-text">${label}${parts}（正文未留存）</p><details><summary>投递详情</summary><pre class="memory-preview">${text}</pre></details>`;
+}
+function renderBackground(item, query) {
+  const plugin = item.owner || item.origin?.plugin;
+  const source = [plugin, item.origin?.platform, item.origin?.action].filter(Boolean).join(" / ");
+  const author = item.author === "persona" ? `人格「${item.persona_name || item.persona_id}」` : `插件「${plugin}」`;
+  const part = item.part_count > 1 ? `<small>第 ${e(item.part_index + 1)} / ${e(item.part_count)} 片</small>` : "";
+  const body = `<p class="memory-knowledge-text">${e(item.text)}</p>`;
+  let content = body;
+  if (item.text.length > 800) {
+    const start = query?.trim() ? Math.max(0, item.text.indexOf(query.trim())) : 0;
+    const excerpt = Array.from(item.text.slice(start)).slice(0, 180).join("");
+    const preview = (start ? "…" : "") + excerpt + (start + excerpt.length < item.text.length ? "…" : "");
+    content = `<details class="memory-background-full"><summary><span class="memory-background-excerpt">${e(preview)} </span>完整原文</summary>${body}</details>`;
+  }
+  return `<article class="memory-knowledge-item memory-background"><div class="row"><strong>会话背景</strong>${part}${item.status === "archived" ? '<small>已归档</small>' : ""}<div class="spacer"></div><small>保存于 ${e(time(item.ts))}</small></div>
+    ${content}<small class="muted">作者：${e(author)} · 来源：${e(source)}${item.occurred_at ? ` · 发生于 ${e(time(item.occurred_at))}` : ""}</small></article>`;
+}
 function renderKnowledgePaging(s, data) {
   const { total, offset, limit } = knowledgePage(data, 0, knowledgeLimit(s));
   const pages = Math.ceil(total / limit), current = total ? Math.floor(offset / limit) + 1 : 0;
@@ -247,6 +272,7 @@ function renderKnowledge(s, data) {
   return `<h2>所选档案的记忆</h2><p class="muted">检索本会话及已加入的共享空间。自动检索会补充相关片段；归档后不再自动召回，原文仍保留。</p><form id="knowledge-search-form" class="row memory-knowledge-search"><input name="query" type="search" aria-label="搜索记忆" placeholder="输入关键词、名称或旧事" value="${e(s.knowledgeQuery || "")}"><label><input type="checkbox" name="archived" ${s.knowledgeArchived ? "checked" : ""}>包含已归档、已替代与待复核</label><button class="btn" type="submit">搜索</button></form><div class="memory-table">${
     (data.items || [])
       .map((item) => {
+        if (item.kind === "plugin_context") return renderBackground(item, s.knowledgeQuery);
         const archived = item.status === "archived";
         const actionButton = (action, title) => `<button class="btn small" data-knowledge-action="${action}" data-record-id="${e(item.id)}">${title}</button>`;
         const maintenanceActions = item.superseded_by || item.reverted_at ? "" :
@@ -265,7 +291,7 @@ function renderKnowledge(s, data) {
         const fresh = Number.isFinite(item.freshness)
           ? `${(Math.max(0, Math.min(1, item.freshness)) * 100).toFixed(0)}%`
           : "—";
-        return `<article class="memory-knowledge-item"><div class="row"><strong>${e(kinds[item.kind] || item.kind || "记忆")}</strong><span class="badge">${e(statuses[item.status] || item.status || "有效")}</span>${item.pinned ? '<span class="badge green">已置顶</span>' : ""}<div class="spacer"></div><small>${e(time(item.ts))}</small></div><p class="memory-knowledge-text">${e(item.text)}</p><small class="muted">来源：${e(sourceLabel(item.source))} · 鲜活度 ${fresh}${Number.isFinite(item.score) ? ` · 相关得分 ${item.score.toFixed(2)}` : ""}</small>${item.reason ? `<p class="memory-recall-reason">召回依据：${e(typeof item.reason === "string" ? item.reason : JSON.stringify(item.reason))}</p>` : ""}${item.evidence?.length ? `<details><summary>来源引用（${item.evidence.length}）</summary><pre class="memory-preview">${e(item.evidence.map((value) => (typeof value === "string" ? value : JSON.stringify(value))).join("\n"))}</pre></details>` : ""}${revisionNote}<div class="row memory-record-actions"><button class="btn small" data-knowledge-action="${item.pinned ? "unpin" : "pin"}" data-record-id="${e(item.id)}">${item.pinned ? "取消置顶" : "置顶"}</button>${maintenanceActions}${joinedSpaces(data).length ? `<button class="btn small" data-knowledge-share="${e(item.id)}">分享到空间</button>` : ""}</div></article>`;
+        return `<article class="memory-knowledge-item"><div class="row"><strong>${e(kinds[item.kind] || item.kind || "记忆")}</strong><span class="badge">${e(statuses[item.status] || item.status || "有效")}</span>${item.pinned ? '<span class="badge green">已置顶</span>' : ""}<div class="spacer"></div><small>${e(time(item.ts))}</small></div>${renderExperienceText(item)}<small class="muted">来源：${e(sourceLabel(item.source))} · 鲜活度 ${fresh}${Number.isFinite(item.score) ? ` · 相关得分 ${item.score.toFixed(2)}` : ""}</small>${item.reason ? `<p class="memory-recall-reason">召回依据：${e(typeof item.reason === "string" ? item.reason : JSON.stringify(item.reason))}</p>` : ""}${item.evidence?.length ? `<details><summary>来源引用（${item.evidence.length}）</summary><pre class="memory-preview">${e(item.evidence.map((value) => (typeof value === "string" ? value : JSON.stringify(value))).join("\n"))}</pre></details>` : ""}${revisionNote}<div class="row memory-record-actions"><button class="btn small" data-knowledge-action="${item.pinned ? "unpin" : "pin"}" data-record-id="${e(item.id)}">${item.pinned ? "取消置顶" : "置顶"}</button>${maintenanceActions}${joinedSpaces(data).length ? `<button class="btn small" data-knowledge-share="${e(item.id)}">分享到空间</button>` : ""}</div></article>`;
       })
       .join("") ||
     '<p class="empty">暂无匹配记忆。可以调整关键词；没有相关内容时不会强行带入。</p>'

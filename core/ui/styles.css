@@ -1939,6 +1939,22 @@ html:has(#store-drawer[open]) { overflow: hidden; }
   background: #fff3f4;
   color: #b04b58;
 }
+.chat-reasoning {
+  color: var(--muted);
+  font-size: 12px;
+}
+.chat-reasoning summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+.chat-reasoning-text {
+  margin-top: 6px;
+  padding-inline-start: 10px;
+  border-inline-start: 2px solid var(--line);
+}
+.chat-reasoning + .chat-answer:not(:empty) {
+  margin-top: 8px;
+}
 /* 补充被拒、又没处放的原文排在这里：能重发，也能显式丢掉。 */
 .nudge-unsent {
   display: flex;
@@ -2445,6 +2461,12 @@ dialog::backdrop {
   overflow-wrap: anywhere;
   margin: 10px 0;
 }
+.memory-background { overflow-wrap: anywhere; }
+.memory-background .row { flex-wrap: wrap; }
+.memory-background-full { margin: 10px 0; }
+.memory-background-full summary { color: var(--accent); cursor: pointer; }
+.memory-background-excerpt { color: var(--text); white-space: pre-wrap; }
+.memory-background-full[open] .memory-background-excerpt { display: none; }
 .memory-recall-reason,
 .memory-usage {
   font-size: 13px;

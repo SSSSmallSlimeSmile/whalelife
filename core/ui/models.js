@@ -142,6 +142,7 @@ function draftFor(app, model, repair = false) {
     dimensions: String(model.dimensions ?? ""),
     context_window: String(model.context_window ?? ""),
     parametersText: JSON.stringify(model.parameters || {}, null, 2),
+    reasoningLanguage: model.reasoning_language ?? "",
     reasoningCompatibility: structuredClone(model.reasoning_compatibility || null),
     compatibilityOriginallyConfigured: !!model.reasoning_compatibility,
     compatibilityAssistant: "",
@@ -471,6 +472,7 @@ function renderEditor(app, d) {
     ${row("proxy_url", "代理地址", "可选，仅用于此连接。支持 HTTP / HTTPS 代理。", input(d, "proxy_url", 'type="url" placeholder="http://127.0.0.1:7890"'))}
     <h3 class="model-section-heading">当前模型设置</h3>
     ${renderReasoningEffort(d)}
+    ${d.type === "chat" && d.protocol === "openai-compatible" ? row("reasoningLanguage", "思考语言", "选择优先中文后，发送给此模型的提示会建议它用中文思考。最终回复仍按人格和用户要求生成，实际效果取决于模型。", `<select id="setting-reasoningLanguage" name="reasoningLanguage"><option value="" ${!d.reasoningLanguage ? "selected" : ""}>跟随模型</option><option value="zh" ${d.reasoningLanguage === "zh" ? "selected" : ""}>优先中文</option></select>`) : ""}
     ${d.type === "chat" ? row("context_window", "模型上下文容量", "一次请求可容纳的总 token，不是单次输出上限。留空使用服务返回的容量；手动填写后优先采用手动值，保存后生效。", `<div class="dimension-input">${input(d, "context_window", 'type="number" min="1" max="10000000" step="1" placeholder="留空自动读取 / 手动填写"')}<button type="button" class="btn tonal" data-fetch-context ${d.protocol === "openai-compatible" && !d.capacityLoading ? "" : "disabled"}>${d.capacityLoading ? "读取中…" : "自动获取"}</button></div><p id="context-capacity-result" class="hint" role="status">${e(contextCapacityMessage(d))}</p>`) : ""}
     ${row("name", "当前模型名称", "用于使用配置中的模型选择；在上方列表切换要编辑的模型。", input(d, "name", 'required maxlength="200" placeholder="例如：百炼向量"'))}
     ${row("enabled", "启用", "允许使用这条模型配置。", `<label class="setting-toggle"><input id="setting-enabled" name="enabled" type="checkbox" ${d.enabled ? "checked" : ""}><span>启用此配置</span></label>`)}
@@ -498,6 +500,7 @@ function capture(form, d) {
     "dimensions",
     "context_window",
     "parametersText",
+    "reasoningLanguage",
     "compatibilityAssistant",
   ])
     if (data.has(name)) d[name] = String(data.get(name));
@@ -936,6 +939,7 @@ function payloadFor(d) {
       dimensions: d.dimensions === "" ? null : Number(d.dimensions),
       context_window:
         d.type === "chat" && d.context_window ? Number(d.context_window) : null,
+      reasoning_language: d.type === "chat" && d.protocol === "openai-compatible" && d.reasoningLanguage === "zh" ? "zh" : null,
       ...(d.type === "chat" && d.protocol === "openai-compatible" && d.reasoningCompatibility
         ? { reasoning_compatibility: { ...d.reasoningCompatibility } }
         : d.compatibilityOriginallyConfigured ? { reasoning_compatibility: null } : {}),

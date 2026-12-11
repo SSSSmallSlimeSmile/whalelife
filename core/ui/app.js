@@ -480,6 +480,10 @@ class ConsoleApp {
       this.chatScrolled = false;
       if (this.viewTimer) clearTimeout(this.viewTimer);
     } else if (savedView?.atBottom) this.pendingScrollBottom = true;
+    // 完成后会自动重取档案。只把本页收到的思考挂回同会话、同 ID 的助手回复。
+    const reasoningById = new Map(this.state.session === id
+      ? this.state.messages.filter(m => m.role === "assistant" && m.id && m.reasoning).map(m => [m.id, m.reasoning])
+      : []);
     this.state.session = id;
     this.state.sessions = choices.items;
     this.state.sessionName = choices.items.find(item => item.id === id)?.name || id;
@@ -490,6 +494,9 @@ class ConsoleApp {
     }
     localStorage.whaleSession = id;
     this.state.messages = messageRows(page.items, page.positions);
+    for (const message of this.state.messages) {
+      if (message.role === "assistant" && reasoningById.has(message.id)) message.reasoning = reasoningById.get(message.id);
+    }
     // 一次就拉到头（会话不足一页）时前面确实一轮都没有，轮号从 1 起；
     // 还有更早的没拉，就先空着，等往前翻页时再数。（勘 2026-11-26）
     this.railPrefix = page.start === 0 ? 0 : undefined;
@@ -1194,13 +1201,16 @@ class ConsoleApp {
     );
     if (kind === "chat") this.chatWS = ws;
     else this.logWS = ws;
+    const current = () => generation === this.generation && ws === (kind === "chat" ? this.chatWS : this.logWS);
     ws.onopen = () => {
+      if (!current()) return;
       if (kind === "logs") this.state.logs = [];
       this.updateConnection();
       if (this.state.page === "chat") this.updateChatControls();
       if (this.state.page === "logs") this.render();
     };
     ws.onmessage = (event) => {
+      if (!current()) return;
       const data = JSON.parse(event.data);
       if (kind === "logs") {
         this.state.logs.push(data.line);
@@ -1245,12 +1255,14 @@ class ConsoleApp {
       if (data.type === "started") {
         // 记住这一轮的 id：两个窗口跑同一会话时，补充要落到自己那一轮上
         this.turn = typeof data.turn === "string" ? data.turn : null;
+        this.turnSession = this.state.session;
         return;
       }
       if (data.type === "reset") {
         // 服务端把这段回复丢掉了（不会进存档），界面上的也得撤，否则刷新前后不一致
         if (this.reply) {
           this.reply.text = "";
+          delete this.reply.reasoning;
           if (this.state.page === "chat") this.renderMessages();
         }
         return;
@@ -1268,17 +1280,27 @@ class ConsoleApp {
           this.toast("人格已更新，本轮使用新的人格上下文；旧记录保留");
         return;
       }
+      if (data.type === "reasoning") {
+        if (!this.state.chatBusy || !this.turn || data.turn !== this.turn || this.turnSession !== this.state.session ||
+            !Number.isSafeInteger(data.round) || data.round < 1 || typeof data.text !== "string" ||
+            (!data.text && !data.replace)) return;
+        const reply = this.streamingReply();
+        const reasoning = reply.reasoning ||= { turn: this.turn, rounds: [] };
+        let round = reasoning.rounds.at(-1);
+        if (round && round.number > data.round) return;
+        if (round?.number !== data.round) {
+          round = { number: data.round, text: "", visible: false };
+          reasoning.rounds.push(round);
+        }
+        const redraw = !round.visible || data.replace === true;
+        round.text = data.replace ? data.text : round.text + data.text;
+        round.visible = (!data.replace && round.visible) || hasVisibleText(data.text);
+        if (this.state.page === "chat") this.updateStreamingReasoning(data.text, redraw);
+        return;
+      }
       if (data.type === "chunk") {
         const created = !this.reply;
-        if (created) {
-          this.reply = {
-            role: "assistant",
-            text: "",
-            personaName: this.replyPersonaName,
-          };
-          this.state.messages.push(this.reply);
-        }
-        this.reply.text += data.text;
+        this.streamingReply().text += data.text;
         if (this.state.page === "chat") {
           if (created) this.renderMessages();
           else this.updateStreamingReply();
@@ -1286,6 +1308,8 @@ class ConsoleApp {
         return;
       }
       if (data.type === "done" || data.type === "error") {
+        if (data.type === "done" && this.reply?.reasoning && typeof data.messageId === "string")
+          this.reply.id = data.messageId;
         this.turn = null;
         this.pendingNudge = null;
         if (data.type === "done") this.pendingSend = null;
@@ -1295,8 +1319,9 @@ class ConsoleApp {
           this.pendingSend = null;
           if (pending && this.state.messages[pending.index]?.role === "user")
             this.state.messages.splice(pending.index, 1);
-          if (pending && !($("chat-input")?.value || "").trim()) {
-            $("chat-input").value = pending.text;
+          const box = $("chat-input");
+          if (pending && !(box?.value || this.state.chatDraft || "").trim()) {
+            if (box) box.value = pending.text;
             this.state.chatDraft = pending.text;
           }
           this.state.messages.push({ role: "error", text: data.error });
@@ -1310,7 +1335,7 @@ class ConsoleApp {
       if (this.state.page === "chat") this.renderMessages();
     };
     ws.onclose = () => {
-      if (generation !== this.generation) return;
+      if (!current()) return;
       this.updateConnection();
       if (kind === "chat" && this.state.chatBusy) {
         this.state.messages.push({
@@ -1319,6 +1344,7 @@ class ConsoleApp {
         });
         this.state.chatBusy = false;
         this.reply = null;
+        this.turn = null;
         if (this.state.page === "chat") this.renderMessages();
       }
       this.updateChatControls();
@@ -1343,6 +1369,11 @@ class ConsoleApp {
     const wasUpdating = resetHostUpdateSession(this);
     this.reloadAfterHostUpdate = wasUpdating;
     this.authenticated = false;
+    this.reply = null;
+    this.turn = null;
+    this.state.chatBusy = false;
+    this.state.messages = [];
+    this.detailsOpen = new Set();
     delete this.consoleAccess;
     this.content.querySelector("[data-console-access]")?.replaceChildren();
     if ($("password").type === "text") togglePassword($("password"), $("login-password-eye"), "访问密码");
@@ -1453,9 +1484,15 @@ class ConsoleApp {
     if (details.open) this.detailsOpen.add(key);
     else this.detailsOpen.delete(key);
   }
-  /** 回复里已经有可见文字，才让它占一个气泡。 */
+  streamingReply() {
+    if (!this.reply) {
+      this.reply = { role: "assistant", text: "", personaName: this.replyPersonaName };
+      this.state.messages.push(this.reply);
+    }
+    return this.reply;
+  }
   replyVisible() {
-    return hasVisibleText(this.reply && this.reply.text);
+    return hasVisibleText(this.reply?.text) || !!this.reply?.reasoning?.rounds.some(r => r.visible);
   }
   renderMessages(options) {
     const opts = options || {};
@@ -1468,7 +1505,8 @@ class ConsoleApp {
     const prevNearBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 80;
     const pinBottom = this.takeScrollPin();
     // 会话前缀进键里：两个会话的第 1 条不会撞同一个键
-    const keyOf = (m, index) => (this.state.session || "-") + ":" + (m.id || "i" + index);
+    const keyOf = (m, index) => (this.state.session || "-") + ":" +
+      (m.reasoning?.rounds.some(r => r.visible) ? m.reasoning.turn : m.id || "i" + index);
     if (!this.state.messages.length) {
       box.innerHTML = `<div class="chat-empty"><span class="brand-mark">${whale}</span><h3>今天想和${e(personaName)}聊点什么？</h3><p>从一句问候开始，或试试「记下这个」。</p></div>`;
       this.ensureChatScroll();
@@ -1481,8 +1519,13 @@ class ConsoleApp {
     const parts = [];
     this.state.messages.forEach((m, index) => {
       if (m === this.reply && !this.replyVisible()) return;
+      const thoughts = reasoningText(m.reasoning);
+      const disclosure = thoughts
+        ? `<details class="chat-reasoning"><summary>思考过程</summary><div class="chat-reasoning-text">${e(thoughts)}</div></details>`
+        : "";
+      const answer = m === this.reply || thoughts ? `<div class="chat-answer">${renderRich(m.text)}</div>` : renderRich(m.text);
       parts.push(
-        `<div class="message ${m.role === "user" ? "user" : m.role === "error" ? "error" : ""}${m.nudge ? " nudge" : ""}" data-index="${index}" data-mid="${e(String(m.id || index))}" data-detail-key="${e(keyOf(m, index))}"${m === this.reply ? ' data-streaming="1"' : ""}><span class="mini-avatar" title="${e(m.personaName || "助手")}">${m.role === "user" ? "我" : m.role === "error" ? "!" : e(avatarLabel(m.personaName))}</span><div class="bubble">${renderRich(m.text)}${m.protocolOriginal ? `<details><summary>查看模型原文</summary><div>${e(m.protocolOriginal)}</div></details>` : ""}${m.protocolNote ? '<div class="protocol-note">上面是模型把工具调用写进正文，已替换为说明，没有执行任何工具。</div>' : ""}</div></div>`,
+        `<div class="message ${m.role === "user" ? "user" : m.role === "error" ? "error" : ""}${m.nudge ? " nudge" : ""}" data-index="${index}" data-mid="${e(String(m.id || index))}" data-detail-key="${e(keyOf(m, index))}"${m === this.reply ? ' data-streaming="1"' : ""}><span class="mini-avatar" title="${e(m.personaName || "助手")}">${m.role === "user" ? "我" : m.role === "error" ? "!" : e(avatarLabel(m.personaName))}</span><div class="bubble">${disclosure}${answer}${m.protocolOriginal ? `<details><summary>查看模型原文</summary><div>${e(m.protocolOriginal)}</div></details>` : ""}${m.protocolNote ? '<div class="protocol-note">上面是模型把工具调用写进正文，已替换为说明，没有执行任何工具。</div>' : ""}</div></div>`,
       );
     });
     box.innerHTML = parts.join("");
@@ -1590,7 +1633,7 @@ class ConsoleApp {
   updateStreamingReply() {
     const box = $("messages");
     if (!box || !this.replyVisible()) return;
-    const bubble = box.querySelector('.message[data-streaming="1"] .bubble');
+    const bubble = box.querySelector('.message[data-streaming="1"] .chat-answer');
     if (!bubble) {
       this.renderMessages();
       return;
@@ -1598,6 +1641,20 @@ class ConsoleApp {
     const nearBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 80;
     bubble.innerHTML = renderRich(this.reply.text);
     box.querySelector('.message[data-thinking="1"]')?.remove();
+    if (nearBottom) box.scrollTop = box.scrollHeight;
+    this.syncRail();
+  }
+  updateStreamingReasoning(text, replace) {
+    const box = $("messages");
+    if (!box) return;
+    const node = box.querySelector('.message[data-streaming="1"] .chat-reasoning-text');
+    if (!node || (replace && !this.reply.reasoning.rounds.some(r => r.visible))) {
+      this.renderMessages();
+      return;
+    }
+    const nearBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 80;
+    if (replace) node.textContent = reasoningText(this.reply.reasoning);
+    else node.append(text);
     if (nearBottom) box.scrollTop = box.scrollHeight;
     this.syncRail();
   }
@@ -1677,6 +1734,10 @@ const pickThinkingFace = () => thinkingFaces[Math.floor(Math.random() * thinking
 // 程序滚动的保护窗口。到期不等于滚动结束，只为没有 scrollend 的环境兜底（勘 2026-11-26）。
 const RAIL_JUMP_MS = 8000;
 const SESSION_PAGE = 40;
+
+function reasoningText(reasoning) {
+  return reasoning?.rounds.filter(r => r.visible).map(r => r.text).join("\n\n");
+}
 
 /** 会话行 → 气泡数组；首屏与续页共用一份映射。 */
 /** 截短，超了就加省略号。（勘 2026-11-26 补：这一版漏了这个依赖，作者报 clip is not defined） */

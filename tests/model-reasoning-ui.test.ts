@@ -54,7 +54,7 @@ function formData(t: any) {
 function harness(app: any = appFor()) {
   const html = renderModels(app), draft = app.state.modelDraft, values = new Map<string, string>();
   for (const key of ["name", "providerName", "template", "protocol", "base_url", "api_key", "model", "timeout_seconds",
-    "proxy_url", "dimensions", "context_window", "parametersText", "compatibilityAssistant"])
+    "proxy_url", "dimensions", "context_window", "parametersText", "compatibilityAssistant", "reasoningLanguage"])
     values.set(key, draft[key] ?? "");
   for (const key of ["enabled", "clear_key", "use"]) if (draft[key]) values.set(key, "on");
   const effortMarkup = html.match(/<select[^>]*name="reasoningEffort"[^>]*>([\s\S]*?)<\/select>/)?.[1];
@@ -207,11 +207,34 @@ test("adding models saves the current effort without copying it to sibling or im
   assert.deepEqual(config, before);
 });
 
+test("reasoning language follows the model by default and only edits the selected model", async t => {
+  formData(t);
+  const h = harness(), language = h.node("[name=reasoningLanguage]");
+  assert.match(h.html, /<option value="" selected>跟随模型<\/option>/);
+  language.value = "zh";
+  h.form.oninput({ target: language });
+  assert.equal(h.draft.dirty, true);
+  let saved: any;
+  h.app.saveConfig = async (next: any) => { saved = next; };
+  await h.form.onsubmit({ preventDefault() {} });
+  assert.equal(saved.models[0].reasoning_language, "zh");
+  assert.deepEqual(saved.models.slice(1), h.app.state.config.models.slice(1));
+  assert.deepEqual(saved.models[0].parameters, h.app.state.config.models[0].parameters);
+  assert.equal(h.app.state.config.models[0].reasoning_language, undefined);
+  const reopened = harness(appFor(saved));
+  assert.match(reopened.html, /<option value="zh" selected>优先中文<\/option>/);
+  const batch = configWithModels(reopened.app.configDraft(), reopened.draft, [{ model: "new-chat" }]);
+  assert.equal(batch.models.at(-1).reasoning_language, undefined);
+  reopened.values.set("reasoningLanguage", "");
+  reopened.form.oninput({ target: reopened.node("[name=reasoningLanguage]") });
+  assert.equal(configWithDraft(reopened.app.configDraft(), reopened.draft).models[0].reasoning_language, null);
+});
+
 test("embedding and plugin-protocol models have no reasoning selector and retain their parameters", () => {
   const config = fixture();
   for (const [type, selection] of [["embedding", "embedding"], ["chat", "external"]]) {
     const app = appFor(config, type, selection), html = renderModels(app);
-    assert.doesNotMatch(html, /name="reasoningEffort"|id="reasoning-effort-note"/);
+    assert.doesNotMatch(html, /name="reasoningEffort"|id="reasoning-effort-note"|name="reasoningLanguage"/);
     const before = config.models.find(m => m.id === selection)!;
     const next = configWithDraft(structuredClone(config), app.state.modelDraft);
     assert.deepEqual(next.models.find((m: any) => m.id === selection).parameters, before.parameters);

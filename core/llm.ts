@@ -12,6 +12,7 @@ import {
 } from "./model-config.ts";
 import { withModelResponse, modelErrorMessage, upstreamModelError, channelUsage } from "./model-http.ts";
 import { channelImagesArePrivate } from "./channel-images.ts";
+import { reasoningLanguageMessages } from "./reasoning-language.ts";
 import type { Diagnostics } from "./diagnostics.ts";
 import {
   validateReasoningCompatibility, readReasoningDelta, ReasoningAccumulator, encodeReasoningMessages,
@@ -105,7 +106,7 @@ export class LLM {
             ? { max_tokens: opts.max_tokens }
             : {}),
           model: opts.provider.model,
-          messages: encodeReasoningMessages(opts.messages, compatibility),
+          messages: encodeReasoningMessages(reasoningLanguageMessages(opts.messages, opts.provider.reasoning_language), compatibility),
           stream: true,
           stream_options: { include_usage: true },
           ...(opts.tools?.length ? { tools: await orderedRequestTools(opts.tools, registeredOrder) } : {}),
@@ -162,7 +163,7 @@ export class LLM {
             const delta = choice?.delta;
             if (opts.onProtocolDelta && delta && typeof delta === "object")
               opts.onProtocolDelta(structuredClone(delta));
-            reasoning.push(delta);
+            reasoning.push(delta, opts.onReasoning);
             const currentReasoning = reasoning.value();
             trace?.finish({ ...(currentReasoning === undefined ? {} : { reasoning_content: currentReasoning }) });
             if (delta?.content) {

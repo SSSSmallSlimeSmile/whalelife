@@ -75,10 +75,13 @@ const cases: { name: string; deltas: any[]; expected: string | undefined }[] = [
 ];
 for (const sample of cases) test(sample.name, async t => {
   const chunks: string[] = [];
+  let display = "";
   t.mock.method(globalThis, "fetch", async () => stream([
     ...sample.deltas.map(value => chunk(value)), chunk({ content: "final" }, "stop"), { choices: [], usage },
   ]));
-  const reply = await new LLM(logger).chat({ ...input, onChunk: (value: string) => chunks.push(value) });
+  const reply = await new LLM(logger).chat({ ...input, onChunk: (value: string) => chunks.push(value),
+    onReasoning(value: string, replace?: boolean) { display = replace ? value : display + value; } });
+  assert.equal(display, sample.expected ?? "");
   assert.equal(reply.reasoning_content, sample.expected);
   assert.equal(Object.hasOwn(reply, "reasoning_content"), sample.expected !== undefined);
   assert.equal(reply.text, "final"); assert.deepEqual(chunks, ["final"]);
