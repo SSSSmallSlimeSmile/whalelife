@@ -513,9 +513,20 @@ class ConsoleApp {
     this.state.messages = messageRows(page.items, page.positions);
     const pending = this.state.pendingAttachmentsBySession[id];
     if (pending) {
-      const history = pending.text === "" ? this.state.messages.slice(-8) : this.state.messages;
-      if (history.some(message => message.role === "user" && message.text === pending.text))
+      // 历史里有同样的话，不能证明「本次这张图」送到了——可能就是上次那条。
+      // 发送时记了那一刻最后一条用户消息的 id，只有历史里多出一条新的才算落库。勘 2026-12-11
+      const lastUser = [...this.state.messages].reverse().find(message => message.role === "user");
+      if (pending.anchorId === undefined) {
+        const history = pending.text === "" ? this.state.messages.slice(-8) : this.state.messages;
+        if (history.some(message => message.role === "user" && message.text === pending.text))
+          this.clearPendingAttachments(id);
+      } else if (
+        lastUser &&
+        lastUser.id !== pending.anchorId &&
+        (pending.text === "" || lastUser.text === pending.text)
+      ) {
         this.clearPendingAttachments(id);
+      }
     }
     this.renderPendingImages();
 
@@ -1446,8 +1457,9 @@ class ConsoleApp {
   }
   rememberPendingAttachments(pending) {
     if (!pending?.images.length) return;
-    const { session, text, images } = pending;
-    this.state.pendingAttachmentsBySession[session] = { text, images, at: Date.now() };
+    const { session, text, images, anchorId } = pending;
+    // anchorId 要跟着一起存：重连后靠它认历史里那条是不是本次这条。勘 2026-12-11
+    this.state.pendingAttachmentsBySession[session] = { text, images, at: Date.now(), anchorId };
     this.savePendingAttachments();
     if (session === this.state.session) this.renderPendingImages();
   }
@@ -1500,9 +1512,19 @@ class ConsoleApp {
     banner.querySelector("[data-discard-attachments]").onclick = discard;
     banner.querySelector("[data-restore-attachments]").onclick = () => {
       const room = Math.max(0, 4 - this.state.pendingImages.length);
-      this.state.pendingImages.push(...images.slice(0, room));
+      const back = images.slice(0, room);
+      const left = images.slice(room);
+      this.state.pendingImages.push(...back);
+      // 放不下的那些留在待确认里，不能跟着整条记录一起清掉。勘 2026-12-11
+      if (left.length) {
+        pending.images = left;
+        this.savePendingAttachments();
+        this.renderPendingImages();
+        this.renderPendingAttachments();
+        this.toast(`一次最多发送 4 张图片，先恢复 ${back.length} 张，还剩 ${left.length} 张留在这里`, true);
+        return;
+      }
       discard();
-      if (images.length > room) this.toast(`一次最多发送 4 张图片，有 ${images.length - room} 张放不下`, true);
     };
   }
   sendMessage() {
@@ -1529,9 +1551,11 @@ class ConsoleApp {
       this.renderMessages();
       return;
     }
+    // 发之前先记下这一刻最后一条用户消息的 id，重连后靠它认「历史里是不是真多了一条」勘 2026-12-11
+    const lastUserBefore = [...this.state.messages].reverse().find(message => message.role === "user");
     this.state.messages.push({ role: "user", text, images: images.map((image) => image.dataUrl) });
     // 记下这一条，服务端没接住时好把原文放回输入框
-    this.pendingSend = { text, images, index: this.state.messages.length - 1, session: this.state.session };
+    this.pendingSend = { text, images, index: this.state.messages.length - 1, session: this.state.session, anchorId: lastUserBefore?.id ?? null };
     this.state.chatBusy = true;
     this.state.chatDraft = "";
     this.state.pendingImages = [];

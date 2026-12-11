@@ -10,7 +10,7 @@ import vm from "node:vm";
 const raw = readFileSync(new URL("../core/ui/app.js", import.meta.url), "utf8");
 const source = raw.slice(raw.indexOf("const $ ="), raw.indexOf("const app = new ConsoleApp();"));
 const image = { mimeType: "image/png", dataUrl: "data:image/png;base64,AA==" };
-type HistoryRow = { type: string; role: string; text: string };
+type HistoryRow = { id?: string; type: string; role: string; text: string };
 
 function openPage(storage = new Map<string, string>()) {
   const sent: Record<string, unknown>[] = [];
@@ -102,12 +102,18 @@ test("a disconnected image stays out of later text sends until explicitly restor
   assert.equal(nodes.has("pending-attachments"), false);
 });
 
-test("a full refresh recovers an unsaved image and confirms it only after matching history loads", async () => {
+test("a full refresh recovers an unsaved image and confirms it only after a new row lands", async () => {
   const storage = new Map<string, string>();
-  disconnectWithImage(openPage(storage));
+  const first = openPage(storage);
+  first.history.push({ id: "m1", type: "message", role: "user", text: "" });
+  await first.app.syncSession({ id: "A" }, { adopt: true });
+  disconnectWithImage(first);
+  // 发送那一刻最后一条用户消息是 m1；重连后历史里还是它，说明这轮没落库
+  assert.equal(first.app.state.pendingAttachmentsBySession.A.anchorId, "m1");
+
   const { app, nodes, history } = openPage(storage);
-  history.push({ type: "message", role: "user", text: "" });
-  history.push(...Array.from({ length: 8 }, () => ({ type: "message", role: "assistant", text: "回复" })));
+  history.push({ id: "m1", type: "message", role: "user", text: "" });
+  history.push(...Array.from({ length: 8 }, (_, i) => ({ id: "r" + i, type: "message", role: "assistant", text: "回复" })));
 
   await app.syncSession({ id: "A" }, { adopt: true });
   assert.equal(app.state.pendingAttachmentsBySession.A.images[0].dataUrl, image.dataUrl);
@@ -115,11 +121,56 @@ test("a full refresh recovers an unsaved image and confirms it only after matchi
   assert.equal(app.composerImages().length, 0);
   assert.equal(nodes.has("pending-attachments"), true);
 
-  history.push({ type: "message", role: "user", text: "" });
+  history.push({ id: "m2", type: "message", role: "user", text: "" });
   await app.syncSession({ id: "A" }, { adopt: true });
   assert.equal(app.state.pendingAttachmentsBySession.A, undefined);
   assert.equal(nodes.has("pending-attachments"), false);
   assert.equal(openPage(storage).app.state.pendingAttachmentsBySession.A, undefined);
+});
+
+test("an older lookalike message in history does not confirm a new image send", async () => {
+  const storage = new Map<string, string>();
+  const first = openPage(storage);
+  // 先发过一次同样的话、已经落库；这次再发同样的话 + 新图，断线
+  first.history.push({ id: "old-1", type: "message", role: "user", text: "看一下" });
+  first.history.push({ id: "old-2", type: "message", role: "assistant", text: "好" });
+  await first.app.syncSession({ id: "A" }, { adopt: true });
+
+  const { app, input } = first;
+  input.value = "看一下";
+  app.state.pendingImages.push(image);
+  app.sendMessage();
+  app.chatWS.onclose();
+
+  const { app: reloaded, nodes, history } = openPage(storage);
+  history.push({ id: "old-1", type: "message", role: "user", text: "看一下" });
+  history.push({ id: "old-2", type: "message", role: "assistant", text: "好" });
+
+  await reloaded.syncSession({ id: "A" }, { adopt: true });
+  // 历史里那条「看一下」是上一次的，不能当成这次送到了
+  assert.equal(reloaded.state.pendingAttachmentsBySession.A.images[0].dataUrl, image.dataUrl);
+  assert.equal(nodes.has("pending-attachments"), true);
+});
+
+test("restoring pending images keeps the ones that do not fit", () => {
+  const { app, nodes } = openPage();
+  const second = { mimeType: "image/png", dataUrl: "data:image/png;base64,BB==" };
+  app.state.pendingAttachmentsBySession.A = { text: "x", images: [image, second], at: Date.now(), anchorId: null };
+  app.toast = () => {};
+  for (let i = 0; i < 3; i += 1)
+    app.state.pendingImages.push({ mimeType: "image/png", dataUrl: "data:image/png;base64,CC" + i + "==" });
+
+  app.renderPendingAttachments();
+  nodes.get("pending-attachments")!.querySelector("[data-restore-attachments]")!.onclick!();
+  // 四个位置只剩一个：恢复第一张，第二张必须还留着
+  assert.equal(app.state.pendingImages.at(-1)!.dataUrl, image.dataUrl);
+  assert.equal(app.state.pendingAttachmentsBySession.A.images.length, 1);
+  assert.equal(app.state.pendingAttachmentsBySession.A.images[0].dataUrl, second.dataUrl);
+
+  app.state.pendingImages = [];
+  nodes.get("pending-attachments")!.querySelector("[data-restore-attachments]")!.onclick!();
+  assert.equal(app.state.pendingAttachmentsBySession.A, undefined);
+  assert.equal(app.composerImages().length, 1);
 });
 
 test("an error keeps attachments explicit and a storage overflow keeps the notice after refresh", () => {
