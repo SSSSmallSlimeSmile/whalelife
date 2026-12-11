@@ -13,7 +13,7 @@ const image = { mimeType: "image/png", dataUrl: "data:image/png;base64,AA==" };
 const second = { mimeType: "image/png", dataUrl: "data:image/png;base64,BB==" };
 type HistoryRow = { id?: string; type: string; role: string; text: string; external_message_id?: string };
 
-function openPage(storage = new Map<string, string>()) {
+function openPage(storage = new Map<string, string>(), options: { failWrites?: boolean } = {}) {
   const sent: Record<string, unknown>[] = [];
   const nodes = new Map<string, FakeElement>();
   class FakeElement {
@@ -54,7 +54,10 @@ function openPage(storage = new Map<string, string>()) {
     localStorage: { getItem: () => null },
     sessionStorage: {
       getItem: (key: string) => storage.get(key),
-      setItem: (key: string, value: string) => storage.set(key, value),
+      setItem: (key: string, value: string) => {
+        if (options.failWrites) throw new Error("quota exceeded");
+        storage.set(key, value);
+      },
     },
     TextEncoder,
     WebSocket: FakeWebSocket,
@@ -299,4 +302,54 @@ test("only the round whose ID shows up in history is cleared", async () => {
   assert.equal(left[0].clientId, secondId);
   // 跨页面读回来是序列化过的，比内容不比对象
   assert.equal(left[0].images[0].dataUrl, second.dataUrl);
+});
+
+test("a malformed client id read back from storage is normalised to null", () => {
+  const storage = new Map<string, string>();
+  storage.set("pending-attachments", JSON.stringify({
+    A: [
+      { text: "甲", images: [image], at: Date.now(), clientId: "idx0" },
+      { text: "乙", images: [second], at: Date.now(), clientId: 12345 },
+      { text: "丙", images: [image], at: Date.now(), clientId: "web_round1" },
+    ],
+  }));
+  const { app, nodes } = openPage(storage);
+  const list = rounds(app);
+  assert.equal(list.length, 3);
+  // 畸形或非字符串的 id 不能当成真 id，统一清成「没有 id」，留给用户处理
+  assert.equal(list[0].clientId, null);
+  assert.equal(list[1].clientId, null);
+  assert.equal(list[2].clientId, "web_round1");
+  app.renderPendingAttachments();
+  const keys = [...nodes.get("pending-attachments")!.innerHTML.matchAll(/data-pending-round="([^"]+)"/g)]
+    .map((m) => m[1]);
+  assert.equal(keys.length, 3);
+  // 两条没有 id 的轮次各占一个键，不会互相踩
+  assert.equal(new Set(keys).size, 3);
+});
+
+test("a sixth pending round is refused before sending instead of dropping the oldest", () => {
+  const { app, input, sent } = openPage();
+  const toasts: string[] = [];
+  app.toast = (text: string) => { toasts.push(text); };
+  app.state.pendingAttachmentsBySession.A = Array.from({ length: 5 }, (_, i) => ({
+    text: "第" + i + "轮", images: [image], at: Date.now(), clientId: "web_round" + i,
+  }));
+  app.connect("chat");
+  input.value = "第六轮";
+  app.state.pendingImages.push(second);
+  app.sendMessage();
+  // 发都不发，别把最早的静默挤掉
+  assert.equal(sent.length, 0);
+  assert.match(toasts.at(-1)!, /已有 5 轮附件待确认/);
+  assert.equal(rounds(app).length, 5);
+  assert.equal(rounds(app)[0].images[0], image);
+});
+
+test("a storage that refuses both writes surfaces a warning instead of silence", () => {
+  const { app, nodes } = openPage(new Map(), { failWrites: true });
+  app.rememberPendingAttachments({ session: "A", text: "存不下", images: [image], clientId: "web_round9" });
+  assert.equal(app.pendingAttachmentsSaveFailed, true);
+  app.renderPendingAttachments();
+  assert.match(nodes.get("pending-attachments")!.innerHTML, /待确认附件未能保存/);
 });

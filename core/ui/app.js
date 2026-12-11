@@ -53,6 +53,8 @@ function readPendingAttachments() {
     for (const [id, value] of Object.entries(stored)) {
       // 一个会话可以挂多轮：新的存数组，老版本只存一条，读的时候归一成数组。
       const list = (Array.isArray(value) ? value : [value]).filter(usable);
+      for (const entry of list)
+        if (typeof entry.clientId !== "string" || !/^web_[A-Za-z0-9_-]{4,40}$/.test(entry.clientId)) entry.clientId = null;
       if (list.length) entries[id] = list;
     }
   } catch {}
@@ -1507,22 +1509,27 @@ class ConsoleApp {
     const seat = clientId ? list.findIndex((item) => item.clientId === clientId) : -1;
     if (seat >= 0) list[seat] = entry;
     else list.push(entry);
-    while (list.length > pendingAttachmentsPerSession) list.shift();
     this.savePendingAttachments();
     if (session === this.state.session) this.renderPendingAttachments();
   }
   savePendingAttachments() {
     const entries = this.state.pendingAttachmentsBySession;
+    this.pendingAttachmentsSaveFailed = false;
     try {
-      let serialized = JSON.stringify(entries);
-      if (new TextEncoder().encode(serialized).length > pendingAttachmentsLimit) {
-        // 超限时只留文字线索；每一轮都留一条，别让后面的把前面的挤掉。
-        serialized = JSON.stringify(Object.fromEntries(Object.entries(entries).map(
-          ([id, list]) => [id, list.map(({ text, at, clientId }) => ({ text, images: [], at, clientId }))],
-        )));
+      const serialized = JSON.stringify(entries);
+      if (new TextEncoder().encode(serialized).length <= pendingAttachmentsLimit) {
+        sessionStorage.setItem(pendingAttachmentsKey, serialized);
+        return;
       }
-      sessionStorage.setItem(pendingAttachmentsKey, serialized);
     } catch {}
+    try {
+      const notices = Object.fromEntries(Object.entries(entries).map(
+        ([id, list]) => [id, list.map(({ at, clientId }) => ({ text: "", images: [], at, clientId }))],
+      ));
+      sessionStorage.setItem(pendingAttachmentsKey, JSON.stringify(notices));
+    } catch {
+      this.pendingAttachmentsSaveFailed = true;
+    }
   }
   pendingRoundKey(entry, index) {
     return entry?.clientId || "idx" + index;
@@ -1580,7 +1587,9 @@ class ConsoleApp {
       banner.id = "pending-attachments";
       input.before(banner);
     }
-    banner.innerHTML = list.map((pending, index) => {
+    const warning = this.pendingAttachmentsSaveFailed
+      ? '<p class="pending-note" role="alert">待确认附件未能保存，刷新前请处理。</p>' : "";
+    banner.innerHTML = warning + list.map((pending, index) => {
       const key = this.pendingRoundKey(pending, index);
       const when = list.length > 1
         ? (index === list.length - 1 ? "最近那一轮" : "更早的一轮")
@@ -1617,6 +1626,9 @@ class ConsoleApp {
     if (this.state.decodingBySession?.[session] > 0) return this.toast("图片还在处理，转完再发", true);
     const images = this.composerImages();
     if ((!text && !images.length) || !this.chatConnected || $("send").disabled) return;
+    if (images.length && !this.state.chatBusy &&
+        (this.state.pendingAttachmentsBySession[session]?.length || 0) >= pendingAttachmentsPerSession)
+      return this.toast("已有 5 轮附件待确认，请先恢复或丢弃其中一轮再发送图片", true);
     // 本轮还在跑：不排队、不新起一轮，直接并进当前回合让它中途改方向。
     if (this.state.chatBusy) {
       // 补充只走文本：中途插话别再自带一堆二进制。
