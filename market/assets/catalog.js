@@ -691,6 +691,31 @@ window.WHALELIFE_CATALOG = {
           }
         }
       ]
+    },
+    {
+      "id": "qqbot",
+      "name": "QQ 官方机器人",
+      "version": "0.0.5",
+      "author": "YlovexLN",
+      "description": "通过 QQ 开放平台 Bot API v2 接入单聊与群聊，在控制台配置凭证、分段发送和白名单。",
+      "repository": "https://github.com/YlovexLN/whalelife-plugin-qqbot",
+      "installation": "https://github.com/YlovexLN/whalelife-plugin-qqbot/blob/2cba5753601e61efb09c251c21e592bf6f5784e6/README.md",
+      "feedback": "https://github.com/YlovexLN/whalelife-plugin-qqbot/issues",
+      "dependencies": [],
+      "collected": "2026-12-11",
+      "stars": 1,
+      "verifiedReleases": [
+        {
+          "version": "0.0.5",
+          "hostRange": "0.1.15",
+          "platform": "win32",
+          "arch": "x64",
+          "assetUrl": "https://github.com/YlovexLN/whalelife-plugin-qqbot/releases/download/v0.0.5/qqbot-0.0.5.wlpkg.gz",
+          "sizeBytes": 68900,
+          "sha256": "d44e77833ac2eda40526be44b19eadca67ed14ddb8e5e2e3bdf07b165499d829",
+          "dependencies": {}
+        }
+      ]
     }
   ]
 };
