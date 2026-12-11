@@ -2,7 +2,7 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  * Additional terms under AGPLv3 Section 7: see LICENSE-ADDITIONAL.
  */
-import { test } from "node:test";
+import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { mkdir, writeFile, readFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -15,7 +15,7 @@ import { LLM } from "../core/llm.ts";
 
 const { renderModels, configWithDraft } = await import(new URL("../core/ui/models.js", import.meta.url).href);
 
-test("reasoning parameters round-trip through UI save, disk and chat without adding defaults", async t => {
+async function requestFixture(t: TestContext) {
   const requests: any[] = [];
   const server = createServer(async (req, res) => {
     let body = "";
@@ -40,6 +40,11 @@ test("reasoning parameters round-trip through UI save, disk and chat without add
   const logger = new Logger(join(root, "logs"));
   const manager = new ModelConfig(root, config, logger);
   const llm = new LLM(logger);
+  return { requests, file, root, config, logger, manager, llm };
+}
+
+test("reasoning parameters round-trip through UI save, disk and chat without adding defaults", async t => {
+  const { requests, file, config, manager, llm } = await requestFixture(t);
   const cases = [
     {},
     { reasoning_effort: "low", temperature: 0.3, thinking: { type: "disabled", budget_tokens: 1024 } },
@@ -72,4 +77,63 @@ test("reasoning parameters round-trip through UI save, disk and chat without add
     assert.deepEqual(stream_options, { include_usage: true });
   }
   assert.equal(requests.length, cases.length, "saving and rendering must not request a model or retry");
+});
+
+test("reasoning language is opt-in per saved model and only changes the outgoing system instruction", async t => {
+  const { requests, file, root, config, manager, logger, llm } = await requestFixture(t);
+  const snapshot = manager.snapshot();
+  const app: any = { state: { config: snapshot, modelFilter: "chat" } };
+  renderModels(app);
+  const draft = app.state.modelDraft;
+  const edit = (manager: ModelConfig) => ({
+    ...manager.snapshot(), personaModels: { test: null },
+  });
+  draft.reasoningLanguage = "zh";
+  const next = configWithDraft(edit(manager), draft);
+  next.models.push({ ...next.models[0], id: "sibling", reasoning_language: null });
+  await manager.save(next);
+  const reloaded = new ModelConfig(root, config, logger);
+  assert.equal(reloaded.snapshot().models[0].reasoning_language, "zh");
+  assert.equal(Object.hasOwn(reloaded.snapshot().models[1], "reasoning_language"), false);
+  // Older clients omit the setting even when saving changes to this model.
+  const oldClient = edit(reloaded);
+  delete oldClient.models[0].reasoning_language;
+  await reloaded.save(oldClient);
+  assert.equal(JSON.parse(await readFile(file, "utf8")).models[0].reasoning_language, "zh");
+  for (const unsupported of ["en", "arbitrary instructions", true]) {
+    const invalid = edit(reloaded) as any;
+    invalid.models[0].reasoning_language = unsupported;
+    await assert.rejects(reloaded.save(invalid), /思考语言/);
+  }
+  const persona = { role: "system", content: "You are Mira. Answer in French." };
+  const question = { role: "user", content: "Describe the weather in French." };
+  const messages = [persona, question], original = structuredClone(messages);
+  const provider = resolveChatModel(config, "test");
+  await llm.chat({ provider, messages });
+  const first = requests.at(-1);
+  assert.deepEqual(messages, original);
+  assert.equal(first.messages.length, 2);
+  assert.ok(first.messages[0].content.startsWith(persona.content + "\n\n"));
+  assert.match(first.messages[0].content, /优先使用中文思考/);
+  assert.match(first.messages[0].content, /最终回复.*人格和用户要求/);
+  assert.deepEqual(first.messages[1], question);
+  assert.equal(Object.hasOwn(first, "reasoning_language"), false);
+  const call = { role: "assistant", content: null, reasoning_content: "fixture",
+    tool_calls: [{ id: "wx", type: "function", function: { name: "weather", arguments: "{}" } }] };
+  const result = { role: "tool", tool_call_id: "wx", content: "rain" };
+  await llm.chat({ provider, messages: [...messages, call, result] });
+  assert.deepEqual(requests.at(-1).messages, [...first.messages, call, result]);
+  await llm.chat({ provider, messages: [question] });
+  assert.deepEqual(requests.at(-1).messages, [
+    { role: "system", content: first.messages[0].content.slice(persona.content.length + 2) }, question,
+  ]);
+  // Returning to the default restores the exact original messages.
+  const resetApp: any = { state: { config: reloaded.snapshot(), modelFilter: "chat" } };
+  renderModels(resetApp);
+  resetApp.state.modelDraft.reasoningLanguage = "";
+  await reloaded.save(configWithDraft(edit(reloaded), resetApp.state.modelDraft));
+  assert.equal(Object.hasOwn(JSON.parse(await readFile(file, "utf8")).models[0], "reasoning_language"), false);
+  await llm.chat({ provider: resolveChatModel(config, "test"), messages });
+  assert.deepEqual(requests.at(-1).messages, original);
+  assert.equal(requests.length, 4);
 });

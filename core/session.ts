@@ -7,6 +7,7 @@ import { conversationRows } from "./channel-history.ts";
 import { channelFailureReason } from "./channel-errors.ts";
 import { storageFailureDetails } from "./storage-errors.ts";
 import { thinkingToolHistory } from "./llm.ts";
+import { reasoningLanguageMessages } from "./reasoning-language.ts";
 import { EmptyModelResponseError } from "./model-response-error.ts";
 import { requestsProtocolExample, ToolProtocolStream } from "./tool-protocol-stream.ts";
 import { promptText, toolContentMessage, TOOL_CONTENT_LIMITS } from "./tool-content.ts";
@@ -36,6 +37,10 @@ import {
   requestUsage,
   memoryWindow,
 } from "./session-context.ts";
+function estimatedRequestTokens(messages: ChatMessage[], tools: unknown[], language?: "zh") {
+  return estimateTokens(promptText(reasoningLanguageMessages(messages, language)) + JSON.stringify(tools));
+}
+
 export class Sessions {
   memoryMaintenance = false;
   blockedSessions = new Set<string>();
@@ -185,7 +190,7 @@ export class Sessions {
     const previewRows = legacy ? historyTail(selected.map(historyEntry), policy.budget_tokens, estimateTokens, 0, zone, reference).rows : selected.map(historyEntry);
     const preview = contextFrame(materials, previewRows, reference,
       timeContext(zone, new Date().toISOString(), policy.history_enabled ? history : []), sessionContextLayout(p.provider, legacy, false));
-    const estimatedInput = estimateTokens(promptText(preview.messages) + JSON.stringify(toolList));
+    const estimatedInput = estimatedRequestTokens(preview.messages, toolList, p.provider.reasoning_language);
     const reservedOutput = this.outputReserve(p.provider, legacy);
     const memoryRevision = engine
       ? await engine.contextRevision(id, storedRows)
@@ -562,10 +567,12 @@ export class Sessions {
         return frame;
       };
       const assembled = (rows = recent, compressed = shortSummary) => assemble(rows, compressed).messages;
+      const requestTokens = (messages: ChatMessage[], tools = toolList) =>
+        estimatedRequestTokens(messages, tools, p.provider.reasoning_language);
       const capacity = (compressed = shortSummary) => Math.min(
         budget - estimateTokens(summary + compressed + (summary ? originNote(summaryOrigin) + summaryTime(summaryOrigin, zone) : "") +
           (compressed ? originNote(short.checkpoint) + summaryTime(short.checkpoint, zone) : "") + facts.join("\n") + JSON.stringify(snippets)),
-        requestBudget - estimateTokens(JSON.stringify(assembled([], compressed)) + JSON.stringify(toolList)),
+        requestBudget - requestTokens(assembled([], compressed)),
       );
       let recentTokens = tail(recent, Infinity).tokens;
       const overBudget = () => recentTokens > capacity();
@@ -587,8 +594,8 @@ export class Sessions {
       let memoryNotice: string | undefined;
       if (!legacy && diaryEnabled && engine) {
         if (!limit.tokens) memoryNotice = "模型未提供上下文容量，请在模型服务中填写上限；本轮未自动压缩。";
-        else if (estimateTokens(promptText(assembled()) + JSON.stringify(toolList)) + reserve >= limit.tokens * policy.compression_trigger_percent! / 100) {
-          const inputTokens = estimateTokens(promptText(assembled()) + JSON.stringify(toolList));
+        else if (requestTokens(assembled()) + reserve >= limit.tokens * policy.compression_trigger_percent! / 100) {
+          const inputTokens = requestTokens(assembled());
           const target = limit.tokens * policy.compression_target_percent! / 100 - reserve;
           // Output is a request ceiling, not a forced diary length or a source truncation limit.
           const outputTokens = Math.max(256, Math.min(8192, Math.floor(requestBudget * 0.1)));
@@ -597,7 +604,7 @@ export class Sessions {
           const selected = fittingDiaryPrefix(desired, rows => diaryRequestPlan({ rows, scope, timezone: zone,
             outputTokens }).reserved <= limit.tokens!);
           if (diary.paused) memoryNotice = "日记整理已暂停：" + diary.paused.reason;
-          else if (estimateTokens(promptText(assembled([])) + JSON.stringify(toolList)) >= target)
+          else if (requestTokens(assembled([])) >= target)
             memoryNotice = "已有日记和固定内容已接近压后目标；不会再次压缩旧日记，请提高目标比例或封存后新建会话。";
           else if (!selected.length) memoryNotice = "没有可在模型容量内归档的完整旧对话；请更换更大容量模型或封存后新建会话。";
           else {
@@ -606,7 +613,7 @@ export class Sessions {
             memoryNotice = result.reason;
             diary = await diaryContext(engine, id, scope, shortRows);
             recent = diary.remaining.map(historyEntry);
-            if (result.status === "written" && estimateTokens(promptText(assembled()) + JSON.stringify(toolList)) > target)
+            if (result.status === "written" && requestTokens(assembled()) > target)
               memoryNotice = "日记已保存；为保留信息，本次尚未降到目标占用，不会立即追加压缩请求。";
             await execution?.write("memory_diary", { status: result.status, sources: selected.length, reason: result.reason });
           }
@@ -622,7 +629,7 @@ export class Sessions {
         while (overBudget() && facts.length) facts.shift();
         if (overBudget()) shortSummary = "";
       }
-      if ((!legacy || task) && estimateTokens(promptText(assembled()) + JSON.stringify(toolList)) > requestBudget)
+      if ((!legacy || task) && requestTokens(assembled()) > requestBudget)
         throw Error((memoryNotice ? memoryNotice + " " : "") + "当前上下文已达到模型容量，原文已保留。请在使用配置中选择新会话、调整模型容量或启用日记压缩；不会自动删减历史或切换会话。");
       const frame = assemble();
       const messages: any[] = frame.messages;
@@ -682,7 +689,7 @@ export class Sessions {
         let requestTime = timing();
         frame.refreshTime(requestTime);
         if (
-          estimateTokens(promptText(messages) + JSON.stringify(activeTools)) >
+          requestTokens(messages, activeTools) >
           requestBudget
         ) {
           await execution?.write("blocked", { reason: "context_capacity_exceeded", round: turn.round, request_budget: requestBudget });
@@ -701,18 +708,22 @@ export class Sessions {
           requestSignal.throwIfAborted();
           requestTime = timing();
           frame.refreshTime(requestTime);
-          if (estimateTokens(promptText(messages) + JSON.stringify(activeTools)) > requestBudget) {
+          if (requestTokens(messages, activeTools) > requestBudget) {
             await execution?.write("blocked", { reason: "context_capacity_exceeded", round: turn.round, request_budget: requestBudget });
             throw Error("本轮内容或工具结果超出模型上下文预算，请减少输入或切换更大上下文模型");
           }
         }
         diagnostics?.event("context.change", { operation: "refresh", source: "clock", after: requestTime, round: turn.round });
         const stream = activeTools.length && !literalExample ? new ToolProtocolStream(onChunk) : undefined;
+        const showReasoning = !transient && !turn.transient && !isolated && !channelPictures.length;
         let reply;
         try {
           reply = await llm.chat({
             provider: p.provider, messages, tools: activeTools,
             onChunk: channelPictures.length ? undefined : stream?.push ?? onChunk, signal: requestSignal,
+            ...(showReasoning && route?.onReasoning && {
+              onReasoning: (text: string, replace?: boolean) => route.onReasoning!(text, round + 1, replace),
+            }),
             ...(channelPictures.length && { privateChannelImages: true }),
             ...(task && { privateTaskData: true }),
           }, this.services.toolOrder);
@@ -769,6 +780,8 @@ export class Sessions {
               logger.warn("模型在正文中返回了工具调用标记", { session: id, round: turn.round });
             }
           }
+          if (showReasoning && route?.includeFinalReasoning && typeof reply.reasoning_content === "string" && reply.reasoning_content.trim())
+            turn.finalReasoning = reply.reasoning_content;
           break;
         }
         // Quoted history does not make Google's function-call signature a reasoning_content field.
@@ -878,6 +891,7 @@ export class Sessions {
         ...source,
         origin: { ...source.origin, action: "生成回复" },
         session: id,
+        ...(input?.assistantMessageId && { id: input.assistantMessageId }),
         role: "assistant",
         // User-facing conversation is primary history. Technical plugin runs retain their opt-in privacy.
         text: transient && turn.transient ? TRANSIENT_REPLY : final,

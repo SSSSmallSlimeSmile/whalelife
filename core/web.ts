@@ -6,7 +6,7 @@ import { createServer, type IncomingMessage, type RequestListener } from "node:h
 import type { Duplex } from "node:stream";
 import { clock, timezone } from "./time.ts";
 import { readFile } from "node:fs/promises";
-import { randomBytes, timingSafeEqual } from "node:crypto";
+import { randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { WebSocketServer, WebSocket } from "ws";
 import { Channels, type ChannelDeliveryRef } from "./channels.ts";
 import { TurnInput } from "./turn-input.ts";
@@ -502,6 +502,12 @@ export async function startWeb(config: any, services: any, runtime: any) {
         const input = await body(req, 1024);
         return send(200, await services.modelConfig.setOpenBrowserOnStart(input?.openBrowserOnStart));
       }
+      if (pathname === "/api/config/channel-reasoning" && req.method === "POST") {
+        if (req.headers["content-type"]?.split(";")[0].trim().toLowerCase() !== "application/json")
+          return send(415, { error: "请使用 JSON 提交操作" });
+        const input = await body(req, 1024);
+        return send(200, await services.modelConfig.setChannelReasoningVisible(input?.enabled, input?.revision));
+      }
       if (pathname === "/api/cache-diagnostics" && req.method === "GET")
         return send(200, await cacheDiagnostics.check(memoryUrl.searchParams.get("model") ?? ""));
       if ((pathname === "/api/cache-diagnostics/test" || pathname === "/api/cache-diagnostics/apply") && req.method === "POST") {
@@ -718,7 +724,7 @@ export async function startWeb(config: any, services: any, runtime: any) {
           text: typed,
           receivedAt: new Date().toISOString(),
           timezone: timezone(config.timezone),
-        }, lifetime.signal);
+        }, lifetime.signal, randomUUID());
         // 被丢弃的那段回复要能从界面上撤掉
         inbox.setResetHandler(() => send({ type: "reset" }));
         const turnId = "t_" + randomBytes(8).toString("hex");
@@ -732,12 +738,15 @@ export async function startWeb(config: any, services: any, runtime: any) {
             (context: any) => send({ type: "context", ...context }),
             typeof data.persona === "string" ? data.persona : undefined,
             inbox,
+            (text: string, round: number, replace?: boolean) => send({
+              type: "reasoning", turn: turnId, round, text, ...(replace && { replace: true }),
+            }),
           );
         } finally {
           inbox.closeInput();
           webInboxes.delete(turnId);
         }
-        send({ type: "done" });
+        send({ type: "done", messageId: inbox.assistantMessageId });
       } catch (error: any) {
         logger.error("聊天失败", { error });
         send({

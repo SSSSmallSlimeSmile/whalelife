@@ -100,7 +100,7 @@ export interface ChatMessage {
   role: "system" | "user" | "assistant" | "tool";
   /** Content arrays are supported for user messages on compatible vision models. */
   content: string | null | ChatContentPart[];
-  /** Provider protocol data, not user-visible content or a memory record. */
+  /** Original provider protocol text, kept separate from the reply body and conversation memory. */
   reasoning_content?: string;
   tool_call_id?: string;
   tool_calls?: ({ id: string; type: "function"; function: { name: string; arguments: string } } & ToolProtocolExtras)[];
@@ -290,13 +290,19 @@ export type IncomingMessageData = {
   /** Transient images from the sender. For image-only messages use text: "". */
   images?: ChannelImage[];
 };
-export type OutgoingMessage = { channel: string; account: string; peer: string; sessionId: string; text: string; deliveryId: string; replyTo?: string; transient?: true };
+export type OutgoingMessage = {
+  channel: string; account: string; peer: string; sessionId: string; text: string; deliveryId: string; replyTo?: string; transient?: true;
+  /** Optional, one-time display text from the final model response. Absent on retries and direct sends. */
+  reasoning?: string;
+};
 export type DeliveryReference = { sessionId: string; peer: string; messageId: string; deliveryId: string };
 export type DeliveryDisplay = { action?: string; sentParts?: number };
 export type ChannelAdapter = {
   id: string; name?: string; account: string; persona?: string; permission?: Permission;
   /** Follow the active host persona for each new turn. Mutually exclusive with persona. */
   personaMode?: "active";
+  /** Opt in to a separate reasoning field on replies when the user enables channel display in the host. */
+  receiveReplyReasoning?: boolean;
   /** Optional fallback when the main model explicitly rejects image input. */
   describeImages?(input: { peer: string; messageId: string; images: ChannelImage[] }, context: { signal: AbortSignal }): Promise<string>;
   /** Read-only inspection of confirmed outgoing deliveries. Return known display facts only; never send or retry. */

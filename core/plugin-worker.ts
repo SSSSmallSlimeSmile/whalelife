@@ -43,6 +43,7 @@ peer.bind("entry", {
         return service.register({
           ...adapter, id: adapter.id, name: adapter.name, account: adapter.account,
           persona: adapter.persona, personaMode: adapter.personaMode, permission: adapter.permission,
+          receiveReplyReasoning: adapter.receiveReplyReasoning,
           send: adapter.send.bind(adapter),
           ...(describeImages && { describeImages: (...args: any[]) => imageCallback.run(true, () => describeImages(...args)) }),
           // Settle the RPC on cancellation even when an optional lookup ignores its signal.
