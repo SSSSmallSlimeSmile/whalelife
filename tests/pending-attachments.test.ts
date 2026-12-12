@@ -88,7 +88,7 @@ function disconnectWithImage(page: ReturnType<typeof openPage>, text = "", pic =
 
 function rounds(app: { state: { pendingAttachmentsBySession: Record<string, unknown[]> } }, session = "A") {
   return (app.state.pendingAttachmentsBySession[session] || []) as {
-    text: string; images: typeof image[]; at: number; clientId: string | null;
+    text: string; images: typeof image[]; at: number; clientId: string | null; imagesDegraded?: boolean;
   }[];
 }
 
@@ -167,8 +167,31 @@ test("an older lookalike message in history does not confirm a new image send", 
   assert.equal(nodes.has("pending-attachments"), true);
 });
 
-test("restoring pending images keeps the ones that do not fit", () => {
-  const { app, nodes } = openPage();
+test("restoring into an empty composer brings back the image and its caption", () => {
+  const page = openPage();
+  disconnectWithImage(page, "原配文");
+  page.input.value = "  ";
+  page.app.restorePendingRound("A", rounds(page.app)[0].clientId);
+  assert.equal(page.input.value, "原配文");
+  assert.equal(page.app.state.chatDraft, "原配文");
+  assert.equal(page.app.composerImages()[0], image);
+  assert.equal(rounds(page.app).length, 0);
+});
+
+test("restoring into a composer with a draft appends the caption", () => {
+  const page = openPage();
+  disconnectWithImage(page, "原配文");
+  const toasts: string[] = [];
+  page.app.toast = (message: string) => { toasts.push(message); };
+  page.input.value = "正在写的文字";
+  page.app.restorePendingRound("A", rounds(page.app)[0].clientId);
+  assert.equal(page.input.value, "正在写的文字\n原配文");
+  assert.equal(page.app.composerImages()[0], image);
+  assert.match(toasts.at(-1)!, /原配文已追加/);
+});
+
+test("restoring pending images keeps the ones that do not fit and their caption", () => {
+  const { app, input } = openPage();
   app.state.pendingAttachmentsBySession.A = [{ text: "x", images: [image, second], at: Date.now(), clientId: "web_round1" }];
   for (let i = 0; i < 3; i += 1)
     app.state.pendingImages.push({ mimeType: "image/png", dataUrl: "data:image/png;base64,CC" + i + "==" });
@@ -179,11 +202,59 @@ test("restoring pending images keeps the ones that do not fit", () => {
   assert.equal(app.state.pendingImages.at(-1)!.dataUrl, image.dataUrl);
   assert.equal(rounds(app)[0].images.length, 1);
   assert.equal(rounds(app)[0].images[0].dataUrl, second.dataUrl);
+  assert.equal(rounds(app)[0].text, "x");
+  assert.equal(input.value, "");
 
   app.state.pendingImages = [];
   app.restorePendingRound("A", "web_round1");
   assert.equal(app.state.pendingAttachmentsBySession.A, undefined);
   assert.equal(app.composerImages().length, 1);
+  assert.equal(input.value, "x");
+});
+
+test("combined overflow drops only the latest round's stored images", () => {
+  const storage = new Map<string, string>();
+  const page = openPage(storage);
+  const large = { ...second, dataUrl: second.dataUrl + "A".repeat(4 * 1024 * 1024 - 1024) };
+  disconnectWithImage(page, "第一轮", { ...image, dataUrl: image.dataUrl + "A".repeat(2048) });
+  const old = rounds(page.app)[0];
+  const oldSaved = JSON.parse(storage.get("pending-attachments")!).A[0];
+  assert.equal(oldSaved.text, "第一轮");
+  assert.equal(oldSaved.images[0].dataUrl, old.images[0].dataUrl);
+  page.app.connect("chat");
+  disconnectWithImage(page, "第二轮", large);
+
+  const latest = rounds(page.app)[1];
+  assert.equal(latest.images[0], large);
+  const stored = storage.get("pending-attachments")!;
+  assert.ok(Buffer.byteLength(stored) <= 4 * 1024 * 1024);
+  assert.deepEqual(JSON.parse(stored).A, [
+    oldSaved,
+    { text: "第二轮", images: [], at: latest.at, clientId: latest.clientId, imagesDegraded: true },
+  ]);
+  assert.equal(old.imagesDegraded, undefined);
+});
+
+test("a degraded round warns before refresh and still offers restore or discard after refresh", () => {
+  const storage = new Map<string, string>();
+  const page = openPage(storage);
+  const large = { ...image, dataUrl: image.dataUrl + "A".repeat(4 * 1024 * 1024) };
+  disconnectWithImage(page, "只保存配文", large);
+  const round = rounds(page.app)[0];
+  assert.equal(round.imagesDegraded, true);
+  assert.match(page.nodes.get("pending-attachments")!.innerHTML, /图只在当前页面有效，刷新后无法恢复/);
+  assert.doesNotMatch(page.nodes.get("pending-attachments")!.innerHTML, /已保存/);
+
+  const refreshed = openPage(storage);
+  refreshed.app.renderPendingAttachments();
+  const banner = refreshed.nodes.get("pending-attachments")!.innerHTML;
+  assert.match(banner, /还剩一段配文可恢复/);
+  assert.match(banner, /图未能保存，刷新后无法恢复/);
+  assert.match(banner, /data-pending-action="discard"/);
+  assert.equal(rounds(refreshed.app)[0].imagesDegraded, true);
+  refreshed.app.restorePendingRound("A", round.clientId);
+  assert.equal(refreshed.input.value, "只保存配文");
+  assert.equal(rounds(refreshed.app).length, 0);
 });
 
 test("an error keeps attachments explicit and a storage overflow keeps the notice after refresh", () => {

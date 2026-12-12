@@ -1509,27 +1509,51 @@ class ConsoleApp {
     const seat = clientId ? list.findIndex((item) => item.clientId === clientId) : -1;
     if (seat >= 0) list[seat] = entry;
     else list.push(entry);
-    this.savePendingAttachments();
+    this.savePendingAttachments(entry);
     if (session === this.state.session) this.renderPendingAttachments();
   }
-  savePendingAttachments() {
+  savePendingAttachments(newest) {
     const entries = this.state.pendingAttachmentsBySession;
+    const imageRounds = Object.values(entries).flat().reverse()
+      .filter(entry => entry.images.length)
+      .sort((a, b) => b.at - a.at || Number(b === newest) - Number(a === newest));
+    const degraded = new Set();
+    const encoder = new TextEncoder();
+    const serialize = () => JSON.stringify(Object.fromEntries(Object.entries(entries).map(
+      ([id, list]) => [id, list.map(entry => {
+        if (degraded.has(entry)) return { ...entry, images: [], imagesDegraded: true };
+        if (!entry.images.length || !entry.imagesDegraded) return entry;
+        const saved = { ...entry };
+        delete saved.imagesDegraded;
+        return saved;
+      })],
+    )));
+
     this.pendingAttachmentsSaveFailed = false;
-    try {
-      const serialized = JSON.stringify(entries);
-      if (new TextEncoder().encode(serialized).length <= pendingAttachmentsLimit) {
-        sessionStorage.setItem(pendingAttachmentsKey, serialized);
-        return;
-      }
-    } catch {}
-    try {
-      const notices = Object.fromEntries(Object.entries(entries).map(
-        ([id, list]) => [id, list.map(({ at, clientId }) => ({ text: "", images: [], at, clientId }))],
-      ));
-      sessionStorage.setItem(pendingAttachmentsKey, JSON.stringify(notices));
-    } catch {
-      this.pendingAttachmentsSaveFailed = true;
+    let serialized = serialize();
+    while (encoder.encode(serialized).length > pendingAttachmentsLimit && imageRounds[degraded.size]) {
+      degraded.add(imageRounds[degraded.size]);
+      serialized = serialize();
     }
+    for (let attempt = 0; attempt < 2; attempt++) {
+      if (encoder.encode(serialized).length > pendingAttachmentsLimit) break;
+      try {
+        sessionStorage.setItem(pendingAttachmentsKey, serialized);
+        // 当前页面仍能恢复原图，只在存储副本里省略降级轮次的图。
+        for (const entry of imageRounds) {
+          if (degraded.has(entry)) entry.imagesDegraded = true;
+          else delete entry.imagesDegraded;
+        }
+        return;
+      } catch {
+        const next = imageRounds[degraded.size];
+        if (attempt === 0 && next) {
+          degraded.add(next);
+          serialized = serialize();
+        }
+      }
+    }
+    this.pendingAttachmentsSaveFailed = true;
   }
   pendingRoundKey(entry, index) {
     return entry?.clientId || "idx" + index;
@@ -1563,6 +1587,13 @@ class ConsoleApp {
       this.toast(`一次最多发送 4 张图片，先恢复 ${back.length} 张，还剩 ${left.length} 张留在这里`, true);
       return;
     }
+    const input = $("chat-input");
+    if (pending.text && input && input.value !== pending.text) {
+      const hasDraft = Boolean(input.value.trim());
+      input.value = hasDraft ? input.value + "\n" + pending.text : pending.text;
+      this.state.chatDraft = input.value;
+      if (hasDraft) this.toast("原配文已追加到输入框末尾");
+    }
     this.clearPendingAttachments(session, key);
     this.renderPendingImages();
     this.renderPendingAttachments();
@@ -1594,14 +1625,19 @@ class ConsoleApp {
       const when = list.length > 1
         ? (index === list.length - 1 ? "最近那一轮" : "更早的一轮")
         : "上次那一轮";
-      if (!pending.images.length)
+      const degradedNote = pending.imagesDegraded === true
+        ? `<p class="pending-note">${pending.images.length ? "这一轮的图只在当前页面有效，刷新后无法恢复" : "这一轮的图未能保存，刷新后无法恢复"}</p>`
+        : "";
+      if (!pending.images.length && !pending.text)
         // 存储超限时图被丢了、线索还在：这里也得给「丢弃」，不然这条永远清不掉。勘 2026-12-11
         return `<section class="pending-round" data-pending-round="${e(key)}">
         <p class="pending-note">${when}的附件没确认，去历史里看看</p>
+        ${degradedNote}
         <button type="button" class="btn small" data-pending-action="discard" data-pending-key="${e(key)}">丢弃</button>
       </section>`;
       return `<section class="pending-round" data-pending-round="${e(key)}">
-        <p>${when}的 ${pending.images.length} 张图还没确认，点下面「恢复」或「丢弃」</p>
+        <p>${pending.images.length ? `${when}的 ${pending.images.length} 张图还没确认` : `${when}还剩一段配文可恢复`}，点下面「恢复」或「丢弃」</p>
+        ${degradedNote}
         <div class="composer-images">${pending.images.map(image =>
           `<figure class="pending-image"><img src="${e(image.dataUrl)}" alt="待确认图片"></figure>`,
         ).join("")}</div>
