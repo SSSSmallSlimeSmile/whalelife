@@ -319,7 +319,7 @@ export class Runtime {
       this.validateManifest(manifest, dir, id);
       const enabled = this.pluginState.enabled(id);
       const missing = (manifest.depends ?? []).filter((name: string) => this.lookup({ parent }, name) === undefined);
-      const blocked = parts.length > 1 && !["active", "loading"].includes(parent?.status)
+      const blocked = parts.length > 1 && (parent?.controller?.signal.aborted || !["active", "loading"].includes(parent?.status))
         ? "父插件未启用：" + parts.slice(0, -1).join("/")
         : missing.length ? "等待依赖：" + missing.join("、") : undefined;
       if (!enabled || blocked) {
@@ -700,6 +700,13 @@ export class Runtime {
           },
         });
       try {
+        // Revoke the whole instance tree synchronously. Process cleanup still runs
+        // in order, and stopping a child first detaches it from this parent.
+        const parentSignal: AbortSignal | undefined = parent?.controller?.signal;
+        if (parentSignal?.aborted) throw Error("父插件已停用");
+        parentSignal?.addEventListener("abort", () => controller.abort(Error("父插件已停用")), {
+          once: true, signal: controller.signal,
+        });
         let generation: AbortController | undefined;
         if (isolated && manifest.hibernation === true) {
           // 父插件开始停用或重载后（父级 controller 已取消），等待唤醒的子插件请求不再分发；
