@@ -102,6 +102,9 @@ export function effectiveIdleMinutes(settings: HibernationSettings, id: string, 
 export const maxConcurrentWakes = 4;
 // 等唤醒结束后继续收请求体的上限；到点还没收完就照常交给处理器（它边读边处理）。
 const REQUEST_SETTLE_MS = 1000;
+// 读完最后一字节（complete）不等于客户端还在：客户端早已断开时，宿主常要下一轮 I/O 读才看到 RST。
+// 收完后再留一小段安静期，期间看到取消（signal 中止）就不把请求交给处理器。
+const REQUEST_QUIET_MS = 30;
 export class PluginWakeQueue {
   private active = 0;
   private waiting = new Set<() => void>();
@@ -262,7 +265,17 @@ export class PluginHibernation {
    */
   private async settleRequest(signal: AbortSignal | undefined, input: any, probe: () => void) {
     const deadline = Date.now() + REQUEST_SETTLE_MS;
+    let waited = false;
     while (!signal?.aborted && input.complete === false && Date.now() < deadline) {
+      waited = true;
+      probe();
+      await new Promise(resolve => setTimeout(resolve, 5));
+    }
+    // 刚读完最后一字节时客户端早就断开的话，断开要到下一轮 I/O 才会被看到（实测约 2 ms）：
+    // 收完后再留一段安静期，期间见到取消就走上面那条 abort 路，不再交给处理器。
+    if (!waited || signal?.aborted) return;
+    const quiet = Date.now() + REQUEST_QUIET_MS;
+    while (!signal?.aborted && Date.now() < quiet) {
       probe();
       await new Promise(resolve => setTimeout(resolve, 5));
     }
