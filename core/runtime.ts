@@ -445,7 +445,14 @@ export class Runtime {
               };
               return sleep ? sleep.page(path, handler, entry, install) : install(handler);
             },
-            api: (path: string, handler: any) => { alive(); pin("注册了写入接口"); const dispose = value.registerPlugin(id, controller.signal, "POST", path, handler); return native.effect(() => dispose); },
+            api: (path: string, handler: any) => {
+              alive();
+              const install = (run: any) => {
+                const dispose = value.registerPlugin(id, controller.signal, "POST", path, run);
+                return native.effect(() => dispose);
+              };
+              return sleep ? sleep.api(path, handler, install) : install(handler);
+            },
           };
           const register = (mode: string) => (tool: any) => {
             alive();

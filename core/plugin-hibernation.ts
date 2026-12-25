@@ -105,6 +105,9 @@ export class PluginHibernation {
   page(path: string, handler: Handler, entry: unknown, install: (handler: Handler) => () => void) {
     return this.register(["page", path, entry], handler, install);
   }
+  api(path: string, handler: Handler, install: (handler: Handler) => () => void) {
+    return this.register(["api", path], handler, install);
+  }
   private register(signature: unknown, handler: Handler, install: (proxy: Handler) => () => void) {
     if (this.stage === "waking") {
       const index = this.rebound++;

@@ -227,16 +227,15 @@ test("reading a sleeping page wakes its plugin, browsing the list does not; stop
   assert.deepEqual(await trace("view"), ["start", "start", "view"]);
 });
 
-test("event consumers, service providers and dependents, and POST routes remain resident even with opt-in", async t => {
+test("event consumers and service providers remain resident even with opt-in", async t => {
   const { runtime, tools, snapshot, idle, trace } = await fixture(t, [
     { id: "listener", setup: `ctx.on("tool/called", event => note(event.name));` + tool("events_ping") },
     { id: "provider", setup: `ctx.provide("voice.tone", { value() { return "ok"; } });` + tool("provider_ping") },
     { id: "consumer", manifest: { depends: ["voice.tone"] },
       setup: `const service = ctx.get("voice.tone");` + tool("consume", "return service.value();") },
-    { id: "writer", setup: `ctx.web.api("/plugins/writer/save", (_req, res) => res.end("ok"));` + tool("writer_ping") },
   ]);
   await idle();
-  for (const id of ["listener", "provider", "consumer", "writer"]) {
+  for (const id of ["listener", "provider", "consumer"]) {
     assert.equal(snapshot(id).eligible, false, id);
     assert.equal(snapshot(id).state, "running", id);
     assert.equal(runtime.records.get(id).status, "active");
@@ -244,6 +243,36 @@ test("event consumers, service providers and dependents, and POST routes remain 
   assert.deepEqual(await tools.call("consume", {}, full), { ok: true, result: "ok" });
   await runtime.events.drain();
   assert.deepEqual(await trace("listener"), ["start", "consume"]);
+});
+
+test("a sleeping POST route wakes its plugin on demand; stop removes the route", async t => {
+  const path = "/plugins/writer/save";
+  const { runtime, app, snapshot, idle, trace } = await fixture(t, [
+    { id: "writer", manifest: { depends: ["web"] }, setup: `
+      ctx.web.api("${path}", (req, res) => {
+        note("save");
+        let data = "";
+        req.on("data", chunk => { data += chunk; });
+        req.on("end", () => res.end("saved " + process.pid + " " + data));
+      });` },
+  ]);
+  const url = "http://127.0.0.1:" + app.web.server.address().port;
+  const login = await fetch(url + "/api/login", { method: "POST", body: "{}" });
+  assert.equal(login.status, 200);
+  const cookie = login.headers.get("set-cookie")!.split(";")[0];
+  const save = (body = "x") => fetch(url + path, { method: "POST", body, headers: { Cookie: cookie }, signal: AbortSignal.timeout(10000) });
+  assert.equal(snapshot("writer").eligible, true);
+  await idle();
+  assert.equal(snapshot("writer").state, "sleeping");
+  const response = await save("payload");
+  assert.equal(response.status, 200);
+  assert.equal(await response.text(), "saved " + runtime.records.get("writer").execution.pid + " payload");
+  assert.equal(snapshot("writer").state, "running");
+  await idle();
+  assert.equal(snapshot("writer").state, "sleeping");
+  await runtime.action("writer", "stop");
+  assert.equal((await save()).status, 404);
+  assert.deepEqual(await trace("writer"), ["start", "start", "save"]);
 });
 
 for (const failure of ["startup", "changed permission", "after effect"] as const) {
