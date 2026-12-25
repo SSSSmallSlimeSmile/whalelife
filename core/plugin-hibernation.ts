@@ -22,6 +22,8 @@ export function normalizeHibernation(value: unknown = {}): HibernationSettings {
 // Forking many workers at once can stall unrelated RPCs on the host event loop.
 // One queue per runtime, one slot per shared wake, never per tool or page call.
 export const maxConcurrentWakes = 4;
+// 等唤醒结束后继续收请求体的上限；到点还没收完就照常交给处理器（它边读边处理）。
+const REQUEST_SETTLE_MS = 1000;
 export class PluginWakeQueue {
   private active = 0;
   private waiting = new Set<() => void>();
@@ -173,6 +175,19 @@ export class PluginHibernation {
     const stop = () => clearInterval(timer);
     signal?.addEventListener("abort", stop, { once: true });
     try { await this.resume(); } finally { stop(); signal?.removeEventListener("abort", stop); }
+    await this.settleRequest(signal, input, probe);
+  }
+
+  /**
+   * 唤醒等完了，请求体可能还没收完：这时客户端早就断开的话，宿主也要把余下的字节读进来才看得见。
+   * 收完或看见断开为止（有上限，慢传照旧交出去流式读）；断开后由调用方 throwIfAborted 拦下。
+   */
+  private async settleRequest(signal: AbortSignal | undefined, input: any, probe: () => void) {
+    const deadline = Date.now() + REQUEST_SETTLE_MS;
+    while (!signal?.aborted && input.complete === false && Date.now() < deadline) {
+      probe();
+      await new Promise(resolve => setTimeout(resolve, 5));
+    }
   }
 
   async collect(now: number, allowed: () => boolean, idleMs: number) {
