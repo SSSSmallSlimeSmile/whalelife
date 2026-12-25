@@ -431,17 +431,18 @@ test("dynamic tools, effects and live timers prevent idle shutdown", async t => 
   assert.deepEqual(await trace("effect"), ["start"]);
 });
 
-test("parents and their independently installed children stay resident", async t => {
+test("a parent managing its children stays resident; a child sleeps by its own opt-in and wakes on call", async t => {
   const { snapshot, idle, tools } = await fixture(t, [
     { id: "parent", setup: tool("parent_ping") },
     { id: "parent/child", setup: tool("child_ping") },
   ]);
   await idle();
-  for (const id of ["parent", "parent/child"]) {
-    assert.equal(snapshot(id).eligible, false);
-    assert.equal(snapshot(id).state, "running");
-  }
+  assert.equal(snapshot("parent").eligible, false);
+  assert.equal(snapshot("parent").state, "running");
+  assert.equal(snapshot("parent/child").eligible, true);
+  assert.equal(snapshot("parent/child").state, "sleeping");
   assert.equal((await tools.call("child_ping", {}, full)).ok, true);
+  assert.equal(snapshot("parent/child").state, "running");
 });
 
 test("a startup config write pins the plugin, and a newly introduced write is refused on wake", async t => {
@@ -465,7 +466,7 @@ test("a startup config write pins the plugin, and a newly introduced write is re
   assert.deepEqual(await trace("initial"), ["start"]);
 });
 
-test("new children wake their parent and keep both processes resident", async t => {
+test("new children wake their parent and keep it resident; the child sleeps on its own", async t => {
   const { idle, directory, runtime, trace, snapshot, tools } = await fixture(t, [
     { id: "parent", setup: tool("parent_ping") },
   ]);
@@ -479,10 +480,10 @@ test("new children wake their parent and keep both processes resident", async t 
   await writeFile(join(child, "index.ts"), 'export function apply(ctx) { const note = () => {}; ' + tool("late_ping") + ' }');
   assert.equal((await runtime.loadPath("parent/late")).status, "active");
   await idle();
-  for (const id of ["parent", "parent/late"]) {
-    assert.equal(snapshot(id).eligible, false);
-    assert.equal(snapshot(id).state, "running");
-  }
+  assert.equal(snapshot("parent").eligible, false);
+  assert.equal(snapshot("parent").state, "running");
+  assert.equal(snapshot("parent/late").eligible, true);
+  assert.equal(snapshot("parent/late").state, "sleeping");
   assert.deepEqual(await trace("parent"), ["start", "start"]);
   assert.ok((await tools.call("late_ping", {}, full)).ok);
 });

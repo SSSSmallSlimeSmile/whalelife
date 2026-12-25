@@ -721,7 +721,7 @@ export class Runtime {
             },
             fault: error => fault(error),
           });
-          if (parent || manifest.sub !== undefined) pin("存在父子插件关系");
+          if (manifest.sub !== undefined) pin("存在父子插件关系");
           if (manifest.optionalDepends?.length) pin("声明了可选服务");
         }
         const fault = (error: Error) => {
