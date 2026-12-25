@@ -702,17 +702,24 @@ export class Runtime {
       try {
         let generation: AbortController | undefined;
         if (isolated && manifest.hibernation === true) {
+          // 父插件开始停用或重载后（父级 controller 已取消），等待唤醒的子插件请求不再分发；
+          // 慢兄弟在清理时也不能例外。
+          const ancestorsValid = () => {
+            for (let at = (record as any).parent; at; at = at.parent)
+              if (at.controller?.signal.aborted || this.records.get(at.id) !== at) return false;
+            return true;
+          };
           const valid = () => !this.closing && !controller.signal.aborted && this.records.get(id) === record &&
-            this.pluginState.enabled(id);
+            this.pluginState.enabled(id) && ancestorsValid();
           record.hibernator = new PluginHibernation({
             valid,
             execution: () => record.execution,
             start: () => this.wakeQueue.run(controller.signal, async () => {
-              if (!valid()) throw Error("插件已停用");
+              if (!valid()) throw Object.assign(Error("插件已停用"), { status: 503 });
               const current = parse(await readFile(join(dir!, "plugin.yaml"), "utf8"));
               this.validateManifest(current, dir!, id);
               if (!isDeepStrictEqual(manifest, current)) throw Error("插件清单已变化，请重新加载插件");
-              if (!valid()) throw Error("插件已停用");
+              if (!valid()) throw Object.assign(Error("插件已停用"), { status: 503 });
               await startProcess();
             }),
             retire: async execution => {

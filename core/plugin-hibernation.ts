@@ -58,6 +58,7 @@ export class PluginWakeQueue {
   }
 }
 
+const pluginStopped = () => Object.assign(Error("插件已停用"), { status: 503 });
 type Handler = (...args: any[]) => any;
 type Entry = { signature: unknown; handler?: Handler; dispose: () => void };
 type SleepHost = {
@@ -144,9 +145,9 @@ export class PluginHibernation {
       try {
         const signal = (args.length === 3 ? args[2] : args[1])?.signal;
         signal?.throwIfAborted();
-        if (this.stage !== "initial" && this.stage !== "running") await this.resume();
+        if (this.stage !== "initial" && this.stage !== "running") await this.waitForWake(signal, args[0]);
         signal?.throwIfAborted();
-        if (!this.host.valid()) throw Error("插件已停用");
+        if (!this.host.valid()) throw pluginStopped();
         const handler = this.entries[index].handler;
         if (!handler) throw Error("插件入口已失效");
         return await handler(...args);
@@ -155,6 +156,23 @@ export class PluginHibernation {
         --this.calls;
       }
     };
+  }
+
+  /**
+   * 等待唤醒时让宿主继续读请求体：套接字一停，客户端中途断开主机要等到有人读才看得到，
+   * 唤醒完成后会把已取消的请求照常交给处理器。读下的字节留在请求流里，处理器照常读。
+   */
+  private async waitForWake(signal: AbortSignal | undefined, input: any) {
+    const socket = input?.socket;
+    if (typeof input?.on !== "function" || typeof socket?.resume !== "function") return await this.resume();
+    const probe = () => {
+      try { if (!socket.destroyed && socket.isPaused?.()) socket.resume(); } catch {}
+    };
+    probe();
+    const timer = setInterval(probe, 50);
+    const stop = () => clearInterval(timer);
+    signal?.addEventListener("abort", stop, { once: true });
+    try { await this.resume(); } finally { stop(); signal?.removeEventListener("abort", stop); }
   }
 
   async collect(now: number, allowed: () => boolean, idleMs: number) {
@@ -182,7 +200,7 @@ export class PluginHibernation {
   }
   async resume(): Promise<void> {
     if (this.stage === "sleeping-pending") await this.transition;
-    if (!this.host.valid()) throw Error("插件已停用");
+    if (!this.host.valid()) throw pluginStopped();
     if (this.stage === "sleeping") {
       this.stage = "waking";
       this.transition = this.wake();
@@ -193,7 +211,7 @@ export class PluginHibernation {
     try {
       this.rebound = 0;
       await this.host.start();
-      if (!this.host.valid()) throw Error("插件已停用");
+      if (!this.host.valid()) throw pluginStopped();
       if (this.pinned || this.rebound !== this.entries.length) throw Error("唤醒时插件入口不一致，请重新加载插件");
       this.started();
     } catch (error) {
