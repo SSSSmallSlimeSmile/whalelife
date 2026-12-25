@@ -40,13 +40,15 @@ function showSnapshot(app, button, data) {
 function settingsBody(data, names) {
   const choices = [], unavailable = [];
   const alwaysOn = new Set(data.alwaysOn);
-  for (const { id, eligible, reason } of data.plugins) {
+  for (const { id, eligible, reason, parent } of data.plugins) {
     const name = names.get(id);
     const title = name && name !== id ? `${e(name)} <code>${e(id)}</code>` : e(id);
+    // 子插件标一个「子插件」，一眼看出它不是顶层
+    const mark = parent ? ` <small class="hibernation-parent" title="子插件，属于 ${e(parent)}">子插件</small>` : "";
     if (eligible) {
-      choices.push(`<label class="hibernation-item"><input type="checkbox" name="alwaysOn" value="${e(id)}" ${alwaysOn.has(id) ? "checked" : ""}><span>${title}</span></label>`);
+      choices.push(`<label class="hibernation-item"><input type="checkbox" name="alwaysOn" value="${e(id)}" ${alwaysOn.has(id) ? "checked" : ""}><span>${title}${mark}</span></label>`);
     } else {
-      unavailable.push(`<div class="hibernation-item"><span>${title}<small class="pref-description">${e(reason || "当前不支持休眠")}</small></span></div>`);
+      unavailable.push(`<div class="hibernation-item"><span>${title}${mark}<small class="pref-description">${e(reason || "当前不支持休眠")}</small></span></div>`);
     }
   }
   return `<fieldset id="plugin-hibernation-options">

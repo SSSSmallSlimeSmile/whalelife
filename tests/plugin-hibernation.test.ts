@@ -438,7 +438,9 @@ test("a parent managing its children stays resident; a child sleeps by its own o
   ]);
   await idle();
   assert.equal(snapshot("parent").eligible, false);
+  assert.equal(snapshot("parent").reason, "需要管理子插件");
   assert.equal(snapshot("parent").state, "running");
+  assert.equal(snapshot("parent/child").parent, "parent");
   assert.equal(snapshot("parent/child").eligible, true);
   assert.equal(snapshot("parent/child").state, "sleeping");
   assert.equal((await tools.call("child_ping", {}, full)).ok, true);

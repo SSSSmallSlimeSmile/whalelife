@@ -1179,6 +1179,7 @@ input.pref-toggle[type="checkbox"] {
 .hibernation-item { display: flex; align-items: center; gap: 10px; min-height: 40px; padding: 6px 0; border-bottom: 1px solid var(--line); font-size: 13px; overflow-wrap: anywhere; }
 .hibernation-item input { flex: none; }
 .hibernation-item code { color: var(--muted); font-size: 11px; }
+.hibernation-item .hibernation-parent { flex: none; padding: 0 4px; border: 1px solid var(--line); border-radius: 4px; color: var(--muted); font-size: 11px; }
 label.hibernation-item { cursor: pointer; }
 .plugin-timeouts { min-width: 0; }
 .plugin-timeouts > .hint { margin: 0 0 12px; }

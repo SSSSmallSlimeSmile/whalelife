@@ -97,7 +97,8 @@ export class Runtime {
       const sleep: PluginHibernation | undefined = record.hibernator;
       const reason = !active ? "插件未运行" : !sleep ? "插件未声明支持休眠" : sleep.reason;
       return { id: record.id as string, state: active ? (sleep?.state ?? "running") : "inactive",
-        eligible: !reason, reason, rssBytes: active ? (record.execution?.rssBytes ?? null) as number | null : null };
+        eligible: !reason, reason, rssBytes: active ? (record.execution?.rssBytes ?? null) as number | null : null,
+        parent: (record.parent?.id as string | undefined) ?? null };
     });
   }
   async setHibernation(settings: HibernationSettings) {
@@ -721,7 +722,7 @@ export class Runtime {
             },
             fault: error => fault(error),
           });
-          if (manifest.sub !== undefined) pin("存在父子插件关系");
+          if (manifest.sub !== undefined) pin("声明了子插件");
           if (manifest.optionalDepends?.length) pin("声明了可选服务");
         }
         const fault = (error: Error) => {
