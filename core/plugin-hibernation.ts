@@ -262,14 +262,19 @@ export class PluginHibernation {
   /**
    * 唤醒等完了，请求体可能还没收完：这时客户端早就断开的话，宿主也要把余下的字节读进来才看得见。
    * 收完或看见断开为止（有上限，慢传照旧交出去流式读）；断开后由调用方 throwIfAborted 拦下。
+   * 读缓冲一满、解析器就暂停套接字，所以每来一个 chunk 就马上再 resume 一次：6/8 MiB 待读数据
+   * 十几毫秒就收完（5 ms 一次的探测要 1 秒多，到点就会把请求交出去）。没有新字节时按 5 ms 歇着。
    */
   private async settleRequest(signal: AbortSignal | undefined, input: any, probe: () => void) {
     const deadline = Date.now() + REQUEST_SETTLE_MS;
     let waited = false;
+    let buffered = -1;
     while (!signal?.aborted && input.complete === false && Date.now() < deadline) {
       waited = true;
       probe();
-      await new Promise(resolve => setTimeout(resolve, 5));
+      const length = typeof input.readableLength === "number" ? input.readableLength : undefined;
+      if (length === undefined || length === buffered) await new Promise(resolve => setTimeout(resolve, 5));
+      else { buffered = length; await new Promise(resolve => setImmediate(resolve)); }
     }
     // 刚读完最后一字节时客户端早就断开的话，断开要到下一轮 I/O 才会被看到（实测约 2 ms）：
     // 收完后再留一段安静期，期间见到取消就走上面那条 abort 路，不再交给处理器。
